@@ -11,22 +11,31 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 mkdir -p "$HERE/out"
 
-hdr() {
-    nix build --no-link --print-out-paths --impure --expr \
-        "(import <nixpkgs> {}).$1" | tail -1
+# Same nixpkgs revision as the nix shell below: mixing the flake registry
+# with <nixpkgs> produced two glibc builds in one RUNPATH and a binary
+# that could not start.
+out_of() {
+    nix build --no-link --print-out-paths "nixpkgs#$1" | tail -1
 }
 
-GST_DEV=$(hdr gst_all_1.gstreamer.dev)
-GLIB_DEV=$(hdr glib.dev)
-GLIB_OUT=$(hdr glib.out)
+GST_DEV=$(out_of gst_all_1.gstreamer.dev)
+GST_OUT=$(out_of gst_all_1.gstreamer.out)
+GLIB_DEV=$(out_of glib.dev)
+GLIB_OUT=$(out_of glib.out)
 
-nix shell nixpkgs#gcc -c bash -c "
+nix shell nixpkgs#gcc nixpkgs#patchelf -c bash -c "
     set -e
-    GCCINC=\$(gcc -print-file-name=include)
     gcc -O2 -Wall -o '$HERE/out/audioout-host' '$REPO/audioout.c' \
         -I$GST_DEV/include/gstreamer-1.0 \
         -I$GLIB_DEV/include/glib-2.0 \
         -I$GLIB_OUT/lib/glib-2.0/include \
         -ldl -lpthread
+    # The nix gcc wrapper puts /usr/lib first in RUNPATH.  Where
+    # /usr/lib/libc.so.6 is a compatibility shim to another glibc, that
+    # shadows the build's own libc and the binary dies at startup with
+    # __pointer_chk_guard / GLIBC_PRIVATE; put the matching glibc first.
+    GLIBC_LIB=\$(dirname \$(gcc -print-file-name=libc.so.6))
+    patchelf --set-rpath \"\$GLIBC_LIB:$GST_OUT/lib:$GLIB_OUT/lib\" \
+        '$HERE/out/audioout-host'
 "
 echo "built: $HERE/out/audioout-host"

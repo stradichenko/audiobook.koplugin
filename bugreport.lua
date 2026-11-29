@@ -246,7 +246,11 @@ local function collectPluginInfo(plugin)
         local f = io.open(ao_bin, "r")
         info.audioout_binary = f ~= nil
         if f then f:close() end
-        info.audioout_enabled = tostring(plugin:getSetting("audioout_enabled", true))
+        -- Kindle ships the daemon path opt-in (validated on Kobo only); keep
+        -- this default aligned with TTSEngine:_useAudioOut or the report
+        -- claims a setting the engine is not honouring.
+        info.audioout_enabled = tostring(
+            plugin:getSetting("audioout_enabled", not Device:isKindle()))
         local pg = io.popen("pgrep -c audioout 2>/dev/null")
         if pg then
             local n = tonumber(pg:read("*a"))
@@ -290,6 +294,22 @@ local function collectPluginInfo(plugin)
                 if #tail_lines > 12 then table.remove(tail_lines, 1) end
             end
             info.audioout_log_tail = table.concat(tail_lines, " | ")
+        end
+        -- Kindle: the daemon is the issue #114 path.  Whether it was
+        -- chosen, which sink family it selected, and why a session fell
+        -- back to the per-sentence spawn are the three facts a
+        -- "still stutters" report must carry.
+        if Device:isKindle() then
+            info.audioout_active = tostring(engine._audioout_active and true or false)
+            info.kindle_audioout_failed = tostring(engine._kindle_ao_failed and true or false)
+            if engine._audioout_client then
+                local st = engine._audioout_client:status(300)
+                if st then
+                    info.audioout_out = tostring(st.out)
+                    info.audioout_state = tostring(st.state)
+                    info.audioout_pos_ms = tostring(st.pos_ms)
+                end
+            end
         end
 
         -- Android bridge state: on Android every CLI probe fails by design,

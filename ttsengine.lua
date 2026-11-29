@@ -2744,25 +2744,54 @@ function TTSEngine:_getAudioOut()
         logger.warn("TTSEngine: audioout.lua failed to load")
         return nil
     end
+    -- Kindle: probe once per session instead of paying a failed 8 s
+    -- daemon startup on the first sentence.  `--probe` exits AFTER the
+    -- ELF loads, the device GStreamer resolves and the sink factory is
+    -- found, so it answers both questions at once: the hard-float binary
+    -- cannot run on the soft-float PW2/PW4 firmware (< 5.16.3), and a
+    -- firmware with no mixersink has nothing to play into.
+    if Device.isKindle and Device:isKindle() then
+        local rc = os.execute('"' .. bin .. '" --probe --output kindle >/dev/null 2>&1')
+        if not (rc == 0 or rc == true) then
+            logger.warn("TTSEngine: audioout daemon not usable on this Kindle (ABI or sink)")
+            return nil
+        end
+    end
+    -- Kindle: the mixersink output keeps the clip's own rate and needs the
+    -- firmware's focus handshake, so name the output instead of letting the
+    -- auto probe decide (Kobo's auto picks MTK/bluealsa).
+    local is_kindle = Device.isKindle and Device:isKindle()
     self._audioout_client = AudioOut:new{
         daemon_path = bin,
         rate = self._target_sample_rate or 22050,
         channels = 1,
         volume = self.volume or 1.0,
+        output = is_kindle and "kindle" or nil,
     }
     return self._audioout_client
 end
 
 -- True when the daemon path is enabled and usable on this device (Kobo BT
--- output: the MTK vendor sink and the BlueZ/bluealsa PCM alike).
+-- output: the MTK vendor sink and the BlueZ/bluealsa PCM alike; Kindle:
+-- the firmware mixersink).
 function TTSEngine:_useAudioOut()
     -- Session-only degradation: once the daemon path failed this session,
     -- stay on the legacy path until the next session (fallback policy).
+    --
+    -- Default ON on Kobo (it is the only pipeline there), but OFF on
+    -- Kindle: that platform's daemon path was written without a device to
+    -- validate it on, and a sink that opens yet renders nothing would be
+    -- worse than the per-sentence gap it replaces.  The toggle exists in
+    -- Voice settings; users who enable it get the persistent pipeline,
+    -- and every failure inside it falls back to the spawn for the session.
+    local is_kindle = Device:isKindle()
     if not (self.plugin and self.plugin.getSetting
-            and self.plugin:getSetting("audioout_enabled", true)) then
+            and self.plugin:getSetting("audioout_enabled", not is_kindle)) then
         return false
     end
-    if self.audio_player_type ~= "gst-bt" and self.audio_player_type ~= "bluealsa" then
+    if self.audio_player_type ~= "gst-bt"
+            and self.audio_player_type ~= "bluealsa"
+            and self.audio_player_type ~= "kindle-gst-play" then
         return false
     end
     -- No connected peer: stand aside. The vendor sink stalls its init for
@@ -2780,6 +2809,232 @@ end
 -- rebuilds at the new rate. No-op when the daemon is not running.
 function TTSEngine:_releaseAudioout()
     if self._audioout_client then self._audioout_client:release() end
+end
+
+--- Kindle only: a failed daemon clip must not be retried on the next
+-- sentence, or a sink that opens but renders nothing would fail the whole
+-- read-along one sentence at a time.  Marks the session so the next play()
+-- takes the per-sentence spawn instead, and shuts the daemon down: its
+-- idle keepalive would otherwise hold a second mixersink stream that the
+-- spawn path's own keepalive and player would have to share.  No-op on
+-- other platforms, where the daemon is the only implementation and a
+-- failure is a real error.
+function TTSEngine:_markKindleAudioOutFailed()
+    if self.audio_player_type == "kindle-gst-play" then
+        self._kindle_ao_failed = true
+        self._audioout_active = nil
+        if self._audioout_client then
+            self._audioout_client:stopDaemon()
+        end
+        logger.warn("TTSEngine: kindle audioout failed; per-sentence spawn for the rest of the session")
+    end
+end
+
+--- Hand a clip to the audioout daemon (Kobo MTK, Kobo BlueALSA, Kindle).
+-- The daemon owns one persistent pipeline across sentences and reports a
+-- rendered-position clock; completion is the daemon done_count, not a
+-- duration estimate. Returns true when the daemon took the clip. With
+-- soft_start, a failure before the clip is queued returns false and the
+-- caller falls back to its legacy path instead of failing the session.
+function TTSEngine:_playViaAudioOut(on_fail, concat_files, soft_start)
+    -- Handle WAV merge for concatenated sentences (same as gst-bt).
+    if concat_files and #concat_files > 0 then
+        self:mergeWavFiles(concat_files)
+        self._concat_durations = { self._current_audio_duration_ms }
+        for _, cf in ipairs(concat_files) do
+            table.insert(self._concat_durations, cf.duration_ms)
+        end
+    else
+        self._concat_durations = nil
+    end
+    self._expected_play_duration_ms = self:getAudioDurationMs()
+    if self.current_audio_file then
+        self._target_sample_rate = WavUtils.readSampleRateFromPath(self.current_audio_file)
+        if self._target_sample_rate <= 0 then
+            self._target_sample_rate = 22050
+        end
+    end
+    local ao = self:_getAudioOut()
+    if not ao then
+        logger.warn("TTSEngine: audioout unavailable")
+        if on_fail and not soft_start then on_fail() end
+        return false
+    else
+        if self._completion_timer_fn then
+            UIManager:unschedule(self._completion_timer_fn)
+            self._completion_timer_fn = nil
+        end
+        if self._pending_launch_fn then
+            UIManager:unschedule(self._pending_launch_fn)
+            self._pending_launch_fn = nil
+        end
+        self.play_generation = (self.play_generation or 0) + 1
+        local my_gen = self.play_generation
+        if not ao:isRunning() then
+            local ok_start = ao:start()
+            if not ok_start then
+                logger.warn("TTSEngine: audioout daemon did not start; falling back")
+                self._audioout_active = nil
+                if on_fail and not soft_start then on_fail() end
+                return false
+            end
+        end
+        local play_opts = { rate = self._target_sample_rate or 22050, channels = 1 }
+        if self.audio_player_type == "bluealsa" then
+            -- plug: makes libasound convert the clip rate to whatever
+            -- the headset negotiated.
+            local addr = self.plugin and self.plugin:getSetting("bt_device_addr", nil)
+            local bt = self.plugin and self.plugin.bt_manager
+            if bt and bt.getBluealsaDevice and addr then
+                play_opts.alsa_device = "plug:" .. bt:getBluealsaDevice(addr)
+            end
+        end
+        local resp = ao:play(self.current_audio_file, play_opts)
+        if not resp and not ao:isRunning() then
+            -- The daemon exited while handling the command (a wedged
+            -- teardown self-heals by exiting so the client respawns a
+            -- fresh one).  Bring it back once and re-issue the clip
+            -- instead of dropping the session to the legacy path.
+            logger.warn("TTSEngine: audioout daemon gone mid-command; respawning")
+            self._audioout_active = nil
+            if ao:start() then
+                resp = ao:play(self.current_audio_file, play_opts)
+            end
+        end
+        if resp and not resp.ok and resp.error == "queue full" then
+            -- Stale clips from a dead previous group: drop and retry once.
+            logger.warn("TTSEngine: audioout queue full; flushing and retrying")
+            ao:flush()
+            resp = ao:play(self.current_audio_file, play_opts)
+        end
+        if not resp or not resp.ok then
+            logger.warn("TTSEngine: audioout play refused:",
+                resp and resp.error or "timeout")
+            self.is_speaking = false
+            if on_fail and not soft_start then on_fail() end
+            return false
+        end
+        self._audioout_active = true
+        -- The completion poll compares the daemon's done_count against
+        -- the value at queue time; a stale or missing baseline here
+        -- made every later group complete the moment it was queued.
+        self._audioout_done_baseline = resp.done_count
+        if not self._audioout_done_baseline then
+            local bst = self._audioout_client:status(400)
+            self._audioout_done_baseline = (bst and bst.done_count) or 0
+        end
+        self._audioout_start_ms = resp.start_ms or 0
+        self._audioout_fed_end_ms = resp.fed_end_ms
+        self._audio_launched_at = UIManager:getTime()
+        self._total_pause_ms = 0
+        -- Warm-BT output latency class measured in M0 (~300 ms: pipe +
+        -- queue + sink; refined against the daemon clock in the sync
+        -- wiring follow-up).
+        self.playback_latency_ms = 300
+        logger.warn("TTSEngine: play() via audioout, dur=",
+            self._expected_play_duration_ms, "ms, start_ms=",
+            self._audioout_start_ms, "fed_end_ms=", self._audioout_fed_end_ms,
+            "gen=", my_gen, "piper_q=", self:getPiperQueueSnapshot())
+        self:startTimingLoop()
+        local engine = self
+        local stall_since_ms = nil
+        local last_seen_pos = nil
+        local status_failures = 0
+        local function pollAudiooutCompletion()
+            if (engine.play_generation or 0) ~= my_gen then return end
+            if not engine.is_speaking then return end
+            -- Mid-play BT drop: the sink goes silent and nothing will
+            -- ever render.  Fail like the legacy async-launch path so
+            -- SyncController can stop cleanly instead of freezing.
+            -- Kindle's "connected" list comes from a LIPC property poll,
+            -- not the live A2DP link, and a transient read should never
+            -- kill a sentence; the render-stall check below covers a
+            -- dead route there.
+            local plugin = engine.plugin
+            local bt = plugin and plugin.bt_manager
+            if engine.audio_player_type ~= "kindle-gst-play"
+                    and bt and bt.anyAudioDeviceConnected
+                    and not bt:anyAudioDeviceConnected() then
+                logger.warn("TTSEngine: audioout BT device lost mid-play; failing")
+                engine.is_speaking = false
+                engine:_markKindleAudioOutFailed()
+                if on_fail then on_fail() end
+                return
+            end
+            -- Short timeout + failure cap: a wedged daemon must cost
+            -- the UI a bounded number of half-second stalls, never an
+            -- unresponsive device.
+            local st = engine._audioout_client
+                and engine._audioout_client:status(500)
+            if not st then
+                status_failures = status_failures + 1
+                if status_failures >= 8 then
+                    logger.warn("TTSEngine: audioout status unreachable x8; failing")
+                    engine.is_speaking = false
+                    if engine.audio_player_type ~= "kindle-gst-play" then
+                        engine._audioout_client:stopDaemon()
+                    end
+                    engine:_markKindleAudioOutFailed()
+                    if on_fail then on_fail() end
+                    return
+                end
+                UIManager:scheduleIn(0.25, pollAudiooutCompletion)
+                return
+            end
+            status_failures = 0
+            -- unpaced arrives as a number (0/1) and 0 is truthy in
+            -- Lua: compare explicitly or every play "fails".
+            local unpaced = st and (tonumber(st.unpaced) or 0) or 0
+            if unpaced ~= 0 then
+                -- The sink is swallowing buffers without pacing (dead
+                -- A2DP peer the connection manager still lists).  Fail
+                -- into the legacy path, whose premature-exit detection
+                -- and BT messaging were built for this case.
+                logger.warn("TTSEngine: audioout sink unpaced (dead BT link?); failing")
+                engine._audioout_client:stop()
+                engine.is_speaking = false
+                engine:_markKindleAudioOutFailed()
+                if on_fail then on_fail() end
+                return
+            end
+            if st and (st.done_count or 0) > (engine._audioout_done_baseline or 0) then
+                if engine.is_paused then
+                    -- the backlog drained during pause; fire on resume
+                    UIManager:scheduleIn(0.3, pollAudiooutCompletion)
+                    return
+                end
+                logger.warn("TTSEngine: audioout clip rendered (pos=",
+                    st.pos_ms, "ms, fed_end=", engine._audioout_fed_end_ms, "ms)")
+                engine:onPlaybackComplete()
+                return
+            end
+            -- Render stall: the sink stopped accepting (dead peer that
+            -- D-Bus still lists, wedged firmware).  No position motion
+            -- for 6 s while a clip is up means nothing will ever play.
+            if st and not engine.is_paused and (st.queue or 0) > 0 then
+                local pos = st.pos_ms or 0
+                if last_seen_pos == nil or pos > (last_seen_pos or 0) then
+                    last_seen_pos = pos
+                    stall_since_ms = nil
+                else
+                    stall_since_ms = stall_since_ms
+                        or UIManager:getTime()
+                    if time.to_ms(UIManager:getTime() - stall_since_ms) > 6000 then
+                        logger.warn("TTSEngine: audioout render stalled at pos=",
+                            pos, "ms for 6s; failing")
+                        engine.is_speaking = false
+                        engine:_markKindleAudioOutFailed()
+                        if on_fail then on_fail() end
+                        return
+                    end
+                end
+            end
+            UIManager:scheduleIn(0.25, pollAudiooutCompletion)
+        end
+        engine._completion_timer_fn = pollAudiooutCompletion
+        UIManager:scheduleIn(0.3, pollAudiooutCompletion)
+        return true
+    end
 end
 
 function TTSEngine:play(on_word, on_complete, on_fail, concat_files)
@@ -4253,6 +4508,27 @@ function TTSEngine:play(on_word, on_complete, on_fail, concat_files)
     -- Used on Kindle devices that have GStreamer + mixersink but no wavparse.
     -- The helper reads the WAV header, strips it, and plays raw PCM.
     if self.audio_player_type == "kindle-gst-play" then
+        -- Issue #114: prefer the daemon, which owns one persistent mixersink
+        -- pipeline across sentences.  The per-sentence spawn below appends a
+        -- full second of silence to every clip (kindle/gst-play.c) and then
+        -- pays spawn+preroll, which is the audible gap.  Soft start: if the
+        -- daemon is missing or refuses, fall back to the spawn for the rest
+        -- of the session instead of failing the read-along.
+        if not self._kindle_ao_failed and self:_useAudioOut() then
+            if not self._kindle_ao_started then
+                self._kindle_ao_started = true
+                -- The daemon's pipeline is the keepalive from now on; two
+                -- mixersink streams on one datapath would fight.
+                self:_stopKindleKeepalive()
+            end
+            if self:_playViaAudioOut(on_fail, concat_files, true) then
+                return true
+            end
+            self:_markKindleAudioOutFailed()
+            -- A refused start clears is_speaking; the spawn path below
+            -- relies on it being set (its poll exits when it is false).
+            self.is_speaking = true
+        end
         self._concat_durations = nil
         self._expected_play_duration_ms = self._current_audio_duration_ms
         self.play_generation = (self.play_generation or 0) + 1
@@ -4555,183 +4831,7 @@ function TTSEngine:play(on_word, on_complete, on_fail, concat_files)
     -- Completion is deterministic: the daemon counts a clip done when the
     -- RENDERED position passes its end, not on a duration estimate.
     if self:_useAudioOut() then
-        -- Handle WAV merge for concatenated sentences (same as gst-bt).
-        if concat_files and #concat_files > 0 then
-            self:mergeWavFiles(concat_files)
-            self._concat_durations = { self._current_audio_duration_ms }
-            for _, cf in ipairs(concat_files) do
-                table.insert(self._concat_durations, cf.duration_ms)
-            end
-        else
-            self._concat_durations = nil
-        end
-        self._expected_play_duration_ms = self:getAudioDurationMs()
-        if self.current_audio_file then
-            self._target_sample_rate = WavUtils.readSampleRateFromPath(self.current_audio_file)
-            if self._target_sample_rate <= 0 then
-                self._target_sample_rate = 22050
-            end
-        end
-        local ao = self:_getAudioOut()
-        if not ao then
-            logger.warn("TTSEngine: audioout unavailable")
-            if on_fail then on_fail() end
-            return false
-        else
-            if self._completion_timer_fn then
-                UIManager:unschedule(self._completion_timer_fn)
-                self._completion_timer_fn = nil
-            end
-            if self._pending_launch_fn then
-                UIManager:unschedule(self._pending_launch_fn)
-                self._pending_launch_fn = nil
-            end
-            self.play_generation = (self.play_generation or 0) + 1
-            local my_gen = self.play_generation
-            if not ao:isRunning() then
-                local ok_start = ao:start()
-                if not ok_start then
-                    logger.warn("TTSEngine: audioout daemon did not start; falling back")
-                    self._audioout_active = nil
-                    if on_fail then on_fail() end
-                    return false
-                end
-            end
-            local play_opts = { rate = self._target_sample_rate or 22050, channels = 1 }
-            if self.audio_player_type == "bluealsa" then
-                -- plug: makes libasound convert the clip rate to whatever
-                -- the headset negotiated.
-                local addr = self.plugin and self.plugin:getSetting("bt_device_addr", nil)
-                local bt = self.plugin and self.plugin.bt_manager
-                if bt and bt.getBluealsaDevice and addr then
-                    play_opts.alsa_device = "plug:" .. bt:getBluealsaDevice(addr)
-                end
-            end
-            local resp = ao:play(self.current_audio_file, play_opts)
-            if resp and not resp.ok and resp.error == "queue full" then
-                -- Stale clips from a dead previous group: drop and retry once.
-                logger.warn("TTSEngine: audioout queue full; flushing and retrying")
-                ao:flush()
-                resp = ao:play(self.current_audio_file, play_opts)
-            end
-            if not resp or not resp.ok then
-                logger.warn("TTSEngine: audioout play refused:",
-                    resp and resp.error or "timeout")
-                self.is_speaking = false
-                if on_fail then on_fail() end
-                return false
-            end
-            self._audioout_active = true
-            -- The completion poll compares the daemon's done_count against
-            -- the value at queue time; a stale or missing baseline here
-            -- made every later group complete the moment it was queued.
-            self._audioout_done_baseline = resp.done_count
-            if not self._audioout_done_baseline then
-                local bst = self._audioout_client:status(400)
-                self._audioout_done_baseline = (bst and bst.done_count) or 0
-            end
-            self._audioout_start_ms = resp.start_ms or 0
-            self._audioout_fed_end_ms = resp.fed_end_ms
-            self._audio_launched_at = UIManager:getTime()
-            self._total_pause_ms = 0
-            -- Warm-BT output latency class measured in M0 (~300 ms: pipe +
-            -- queue + sink; refined against the daemon clock in the sync
-            -- wiring follow-up).
-            self.playback_latency_ms = 300
-            logger.warn("TTSEngine: play() via audioout, dur=",
-                self._expected_play_duration_ms, "ms, start_ms=",
-                self._audioout_start_ms, "fed_end_ms=", self._audioout_fed_end_ms,
-                "gen=", my_gen, "piper_q=", self:getPiperQueueSnapshot())
-            self:startTimingLoop()
-            local engine = self
-            local stall_since_ms = nil
-            local last_seen_pos = nil
-            local status_failures = 0
-            local function pollAudiooutCompletion()
-                if (engine.play_generation or 0) ~= my_gen then return end
-                if not engine.is_speaking then return end
-                -- Mid-play BT drop: the sink goes silent and nothing will
-                -- ever render.  Fail like the legacy async-launch path so
-                -- SyncController can stop cleanly instead of freezing.
-                local plugin = engine.plugin
-                local bt = plugin and plugin.bt_manager
-                if bt and bt.anyAudioDeviceConnected
-                        and not bt:anyAudioDeviceConnected() then
-                    logger.warn("TTSEngine: audioout BT device lost mid-play; failing")
-                    engine.is_speaking = false
-                    if on_fail then on_fail() end
-                    return
-                end
-                -- Short timeout + failure cap: a wedged daemon must cost
-                -- the UI a bounded number of half-second stalls, never an
-                -- unresponsive device.
-                local st = engine._audioout_client
-                    and engine._audioout_client:status(500)
-                if not st then
-                    status_failures = status_failures + 1
-                    if status_failures >= 8 then
-                        logger.warn("TTSEngine: audioout status unreachable x8; failing")
-                        engine._audioout_client:stopDaemon()
-                        engine.is_speaking = false
-                        if on_fail then on_fail() end
-                        return
-                    end
-                    UIManager:scheduleIn(0.25, pollAudiooutCompletion)
-                    return
-                end
-                status_failures = 0
-                -- unpaced arrives as a number (0/1) and 0 is truthy in
-                -- Lua: compare explicitly or every play "fails".
-                local unpaced = st and (tonumber(st.unpaced) or 0) or 0
-                if unpaced ~= 0 then
-                    -- The sink is swallowing buffers without pacing (dead
-                    -- A2DP peer the connection manager still lists).  Fail
-                    -- into the legacy path, whose premature-exit detection
-                    -- and BT messaging were built for this case.
-                    logger.warn("TTSEngine: audioout sink unpaced (dead BT link?); failing")
-                    engine._audioout_client:stop()
-                    engine.is_speaking = false
-                    if on_fail then on_fail() end
-                    return
-                end
-                if st and (st.done_count or 0) > (engine._audioout_done_baseline or 0) then
-                    if engine.is_paused then
-                        -- the backlog drained during pause; fire on resume
-                        UIManager:scheduleIn(0.3, pollAudiooutCompletion)
-                        return
-                    end
-                    logger.warn("TTSEngine: audioout clip rendered (pos=",
-                        st.pos_ms, "ms, fed_end=", engine._audioout_fed_end_ms, "ms)")
-                    engine:onPlaybackComplete()
-                    return
-                end
-                -- Render stall: the sink stopped accepting (dead peer that
-                -- D-Bus still lists, wedged firmware).  No position motion
-                -- for 6 s while a clip is up means nothing will ever play.
-                if st and not engine.is_paused and (st.queue or 0) > 0 then
-                    local pos = st.pos_ms or 0
-                    if last_seen_pos == nil or pos > (last_seen_pos or 0) then
-                        last_seen_pos = pos
-                        stall_since_ms = nil
-                    else
-                        stall_since_ms = stall_since_ms
-                            or UIManager:getTime()
-                        if time.to_ms(UIManager:getTime() - stall_since_ms) > 6000 then
-                            logger.warn("TTSEngine: audioout render stalled at pos=",
-                                pos, "ms for 6s; failing")
-                            engine.is_speaking = false
-                            if on_fail then on_fail() end
-                            return
-                        end
-                    end
-                end
-                UIManager:scheduleIn(0.25, pollAudiooutCompletion)
-            end
-            engine._completion_timer_fn = pollAudiooutCompletion
-            UIManager:scheduleIn(0.3, pollAudiooutCompletion)
-            return true
-        end
-        -- fall through to the legacy gst-bt path on session fallback
+        return self:_playViaAudioOut(on_fail, concat_files)
     end
 
     -- === POCKETBOOK INKVIEW PLAYFILE PATH ===

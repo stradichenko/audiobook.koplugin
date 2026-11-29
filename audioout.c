@@ -116,8 +116,19 @@ int fcntl64(int fd, int cmd, ...) {
 #define FEED_LEAD_MS 3000
 #define SILENCE_CHUNK (8 * 1024)
 #define F_SETPIPE_SZ 1031
-/* Output caps: S16LE stereo 48 kHz. */
+/* MTK output caps: S16LE stereo 48 kHz.  The Kindle pipeline keeps the
+ * clip's own rate (see pipeline_build), so the probe clock converts with
+ * out_bps, set per pipeline. */
 #define OUT_BYTES_PER_MS 192
+static long long out_bps = OUT_BYTES_PER_MS * 1000;
+
+/* Accepted (probe) bytes -> stream milliseconds.  Integer math keeps the
+ * fractional rates (22050 mono is 44.1 bytes/ms) from drifting. */
+static long long
+bytes_to_ms(unsigned long long b) {
+    if (out_bps <= 0) return 0;
+    return (long long)(b * 1000ull / (unsigned long long)out_bps);
+}
 
 /* ------------------------------------------------------------------ */
 /* GStreamer via dlopen, soft-bound (the device build strips optional   */
@@ -144,6 +155,8 @@ typedef struct {
                                                   GstState *, GstClockTime);
     gboolean (*gst_element_factory_find)(const gchar *);
     void (*g_object_set)(gpointer, const gchar *, ...);
+    gboolean (*gst_element_send_event)(GstElement *, GstEvent *);
+    GstEvent *(*gst_event_new_flush_start)(void);
 } GstApi;
 
 static GstApi G;
@@ -428,6 +441,12 @@ static struct {
     int alsa_rate, alsa_channels;
     unsigned long long alsa_written_frames;
 
+    /* Kindle output: the firmware's mixersink through audiomgrd.  Unlike
+     * the MTK sink this one is clocked (sync=true) and renders in real
+     * time, so the pipeline keeps the clip's own rate/channels and the
+     * probe clock advances at wall speed. */
+    int out_kindle;
+
     long long next_ka_ms;               /* wall time the next keepalive
                                            silence chunk may be written */
 #ifdef AUDIOOUT_WITH_LIBAV
@@ -487,21 +506,21 @@ refresh_clock(void) {
     if (b != acc_bytes || (b > 0 && !probe_seen)) {
         probe_seen = 1;
         acc_bytes = b;
-        acc_boundary_ms = (long long)((b > last ? b - last : 0) / OUT_BYTES_PER_MS);
+        acc_boundary_ms = bytes_to_ms(b > last ? b - last : 0);
         acc_arrival_ms = wall_now;
         if (S.external_active && S.external_wait_first) {
             S.external_base_ms =
-                (long long)(acc_bytes / OUT_BYTES_PER_MS) - acc_boundary_ms;
+                bytes_to_ms(acc_bytes) - acc_boundary_ms;
             S.external_wait_first = 0;
         }
         if (S.anchor_wait) {
             S.external_base_ms =
-                (long long)(acc_bytes / OUT_BYTES_PER_MS) - acc_boundary_ms;
+                bytes_to_ms(acc_bytes) - acc_boundary_ms;
             S.external_anchor_wall_ms = acc_arrival_ms;
             S.anchor_wait = 0;
             log_line("ANCHOR base=%lld wall=%lld acc=%lld frozen=%lld paused=%d",
                      S.external_base_ms, S.external_anchor_wall_ms,
-                     (long long)(acc_bytes / OUT_BYTES_PER_MS),
+                     bytes_to_ms(acc_bytes),
                      S.external_frozen_ms, S.paused);
         }
     }
@@ -531,7 +550,7 @@ rendered_ms(void) {
     if (S.out_alsa) return alsa_pos_ms();
     if (!probe_seen || acc_bytes == 0) return 0;
     long long est = acc_boundary_ms + (wall_now - acc_arrival_ms);
-    long long acc = (long long)(acc_bytes / OUT_BYTES_PER_MS);
+    long long acc = bytes_to_ms(acc_bytes);
     if (est < 0) est = 0;
     if (est > acc) est = acc;
     return est;
@@ -562,7 +581,7 @@ audible_ms(void) {
     long long est = S.epoch_off_ms + S.external_base_ms
                   + (wall_now - S.external_anchor_wall_ms);
     long long acc = S.epoch_off_ms
-                  + (long long)(acc_bytes / OUT_BYTES_PER_MS)
+                  + bytes_to_ms(acc_bytes)
                   + AUDIBLE_TAIL_SLACK_MS;
 #ifdef AUDIOOUT_WITH_LIBAV
     /* The decoded stream is fully delivered: the last partial transport
@@ -582,7 +601,7 @@ audible_ms(void) {
 
 static const char *g_socket_path = SOCKET_PATH_DEFAULT;
 static const char *g_sink_name = "mtkbtmwrpcaudiosink";
-static const char *g_output = "auto";   /* auto | mtk | alsa */
+static const char *g_output = "auto";   /* auto | mtk | alsa | kindle */
 static int g_rate = 22050, g_channels = 1;
 static long long g_started_ms;
 
@@ -743,18 +762,45 @@ pipeline_build(int rate, int channels) {
     S.external_frozen_ms = 0;
     char launch[1600];
     char vol[64] = "";
+    /* The Kindle mixersink refuses sync=false (its commit vfunc rejects
+     * every buffer with "MixerSink:Commit:in != out" and the pipeline
+     * hangs), wants a TIME-format segment (hence rawaudioparse, as in
+     * kindle/gst-play.c), and only runs with stream-type=Music.  It also
+     * takes the clip's own rate, no 48 kHz upmix.  Only the real element
+     * accepts stream-type, so a --sink override (host tests with
+     * fakesink) gets the same clocked behaviour without it. */
+    char kindle_props[64] = "";
+    if (S.out_kindle)
+        strcpy(kindle_props, !strcmp(g_sink_name, "mixersink")
+                   ? " stream-type=Music sync=true" : " sync=true");
     if (G.gst_element_factory_find && G.gst_element_factory_find("volume"))
         snprintf(vol, sizeof vol, " ! volume name=vol volume=%.3f", S.volume);
-    snprintf(launch, sizeof launch,
-        "filesrc location=\"%s\""
-        " ! rawaudioparse use-sink-caps=false format=pcm pcm-format=s16le"
-        " sample-rate=%d num-channels=%d"
-        " ! audioconvert ! audioresample"
-        " ! audio/x-raw,format=S16LE,rate=48000,channels=2"
-        " ! queue max-size-time=500000000 max-size-bytes=131072"
-        "%s"
-        " ! %s name=sink sync=false",
-        S.fifo_path, rate, channels, vol, g_sink_name);
+    if (S.out_kindle) {
+        snprintf(launch, sizeof launch,
+            "filesrc location=\"%s\""
+            " ! rawaudioparse use-sink-caps=false format=pcm pcm-format=s16le"
+            " sample-rate=%d num-channels=%d"
+            " ! audioconvert"
+            " ! audio/x-raw,format=S16LE,rate=%d,channels=%d,layout=interleaved"
+            " ! queue max-size-time=500000000 max-size-bytes=131072"
+            "%s"
+            " ! %s name=sink%s",
+            S.fifo_path, rate, channels, rate, channels, vol, g_sink_name,
+            kindle_props);
+        out_bps = (long long)rate * channels * 2;
+    } else {
+        snprintf(launch, sizeof launch,
+            "filesrc location=\"%s\""
+            " ! rawaudioparse use-sink-caps=false format=pcm pcm-format=s16le"
+            " sample-rate=%d num-channels=%d"
+            " ! audioconvert ! audioresample"
+            " ! audio/x-raw,format=S16LE,rate=48000,channels=2"
+            " ! queue max-size-time=500000000 max-size-bytes=131072"
+            "%s"
+            " ! %s name=sink sync=false",
+            S.fifo_path, rate, channels, vol, g_sink_name);
+        out_bps = (long long)OUT_BYTES_PER_MS * 1000;
+    }
     log_line("pipeline: %s", launch);
 
     GError *err = NULL;
@@ -938,22 +984,89 @@ alsa_write(const unsigned char *buf, unsigned long long len) {
     return total;
 }
 
+/* Teardown watchdog: a wedged set_state (or unref) is only recoverable by
+ * leaving the process behind, since the client respawns a fresh daemon.
+ * A detached thread watches the deadline and exits if the teardown did not
+ * finish, so the main thread can stay blocked in GStreamer. */
+static volatile int teardown_armed;
+static int teardown_thread_up;
+static volatile long long teardown_deadline_ms;
+
+static void *
+teardown_watchdog(void *arg) {
+    (void)arg;
+    for (;;) {
+        usleep(100000);
+        if (!teardown_armed) continue;
+        /* Deadline-based: a second teardown re-arms the same thread, and
+         * a counter or a flag would let an old sleep fire early or late. */
+        if (mono_ms() >= teardown_deadline_ms) {
+            log_line("teardown wedged in set_state after 3s; exiting");
+            fflush(stderr);
+            _exit(1);
+        }
+    }
+    return NULL;
+}
+
+/* One watchdog thread for the whole process lifetime (started on first
+ * arm): repeated arms only move the deadline. */
+static void
+teardown_watchdog_arm(void) {
+    teardown_deadline_ms = mono_ms() + 3000;
+    teardown_armed = 1;
+    if (teardown_thread_up) return;
+    pthread_t t;
+    if (pthread_create(&t, NULL, teardown_watchdog, NULL) == 0) {
+        pthread_detach(t);
+        teardown_thread_up = 1;
+    }
+}
+
+static void
+teardown_watchdog_disarm(void) {
+    teardown_armed = 0;
+}
+
 static void
 pipeline_teardown(void) {
     if (S.pipe) {
         /* Unblock filesrc before stopping the pipeline. The fifo is held
          * O_RDWR (no EOF across rebuilds by design), so a starved filesrc
          * sits in a blocking read; gst_pad_stop_task then waits for that
-         * task inside set_state(NULL) and the whole daemon deadlocks (the
-         * 3 s wedge guard below never runs: set_state blocks first). One
-         * burst of silence satisfies the pending read; the flushing check
-         * after each fill ends the task. Writes are nonblocking, so a
+         * task inside set_state(NULL) and the whole daemon deadlocks.
+         * One burst of silence satisfies the pending read; the flushing
+         * check after each fill ends the task. Writes are nonblocking, so a
          * fifo that is already full just returns EAGAIN. */
         if (S.fifo_fd >= 0) {
             for (int i = 0; i < 8; i++) {
                 if (write(S.fifo_fd, silence_chunk, SILENCE_CHUNK) <= 0) break;
             }
+            /* Kindle only: drop the write end too.  The daemon is the only
+             * writer, so filesrc sees EOF and its task ends by itself --
+             * the reliable unblock on a clocked sink, where the silence
+             * burst alone only helps when the fifo happened to be starved.
+             * Kobo keeps its held-open fifo semantics untouched (that path
+             * has shipped for months; no reason to change it blind).  Every
+             * caller reopens the fifo after teardown (play, flush,
+             * stream_epoch). */
+            if (S.out_kindle) {
+                close(S.fifo_fd);
+                S.fifo_fd = -1;
+            }
         }
+        /* Watchdog: set_state(NULL) can block inside GStreamer, before the
+         * bounded get_state below ever runs.  The adapter thread turns that
+         * wedge into the same process exit the old guard used. */
+        teardown_watchdog_arm();
+        /* Flush-start is the documented interrupt for a sink parked in its
+         * clock wait: it sets flushing on every pad, which wakes the wait
+         * before the state change.  A clocked sink (fakesink sync=true
+         * reproduces it; the Kindle mixersink is the real case) otherwise
+         * stalls inside set_state often enough to wedge the daemon every
+         * few teardowns.  Kindle only, same reasoning as the fifo close. */
+        if (S.out_kindle && G.gst_element_send_event && G.gst_event_new_flush_start)
+            G.gst_element_send_event(S.pipe, G.gst_event_new_flush_start());
         G.gst_element_set_state(S.pipe, GST_STATE_NULL);
         if (G.gst_element_get_state) {
             GstState cur = GST_STATE_VOID_PENDING, pend = GST_STATE_VOID_PENDING;
@@ -972,8 +1085,12 @@ pipeline_teardown(void) {
                 _exit(1);
             }
         }
+        /* Unref is the other place a clocked sink parks: its streaming task
+         * still holds a reference while it drains.  Stay under the same
+         * watchdog through it. */
         if (S.bus) G.gst_object_unref(S.bus);
         G.gst_object_unref(S.pipe);
+        teardown_watchdog_disarm();
         S.pipe = NULL;
         S.sink = NULL;
         S.bus = NULL;
@@ -1135,7 +1252,21 @@ feed_tick(void) {
         }
         return;
     }
-    if (S.paused || S.fifo_fd < 0) return;
+    if (S.fifo_fd < 0) return;
+    if (S.paused) {
+        /* Kindle: audiomgrd suspends the A2DP datapath once the mixer
+         * starves, and re-attaching costs about a second, which a pause
+         * would turn into a stutter on resume.  Keep the stream fed with
+         * rate-limited silence instead (the clock is frozen: audible_ms
+         * returns the pause value, so no clip completes meanwhile). */
+        if (S.out_kindle && wall_now >= S.next_ka_ms) {
+            fifo_write(silence_chunk, SILENCE_CHUNK);
+            S.next_ka_ms = wall_now
+                + (long long)SILENCE_CHUNK * 1000LL
+                  / (g_rate * g_channels * 2);
+        }
+        return;
+    }
     /* Keepalive silence holds the A2DP link and keeps filesrc's blocking
      * read unblocked (a starved src deadlocks the next teardown; see
      * pipeline_teardown). It is NEVER gated by the lead window, but it IS
@@ -1349,7 +1480,7 @@ handle_command(char *line) {
                 ",\"decoder\":1"
 #endif
                 "}",
-                mono_ms() - g_started_ms, acc_bytes / OUT_BYTES_PER_MS);
+                mono_ms() - g_started_ms, bytes_to_ms(acc_bytes));
     } else if (!strcmp(cmd, "play")) {
         char path[MAX_PATH] = "";
         json_find(line, "path", path, sizeof path);
@@ -1432,7 +1563,7 @@ handle_command(char *line) {
         if (!S.paused) {
             S.external_frozen_ms = audible_ms();
             log_line("PAUSE freeze=%lld acc=%lld", S.external_frozen_ms,
-                     (long long)(acc_bytes / OUT_BYTES_PER_MS));
+                     bytes_to_ms(acc_bytes));
         }
         S.paused = 1;
         respond("{\"ok\":true,\"state\":\"paused\"}");
@@ -1623,10 +1754,11 @@ handle_command(char *line) {
                 "\"done_count\":%llu,\"queue\":%d,\"rate\":%d,\"channels\":%d,"
                 "\"volume\":%.2f,\"unpaced\":%d,\"out\":\"%s\",\"uptime_ms\":%lld,"
                 "\"external\":%d,\"external_done\":%d,\"decoder\":%d}",
-                state_str(), rend, (long long)(acc_bytes / OUT_BYTES_PER_MS),
+                state_str(), rend, bytes_to_ms(acc_bytes),
                 fed, S.fed_end_ms, S.done_count, S.queue_len,
                 S.pipe_rate, S.pipe_channels, S.volume,
-                S.unpaced, S.out_alsa ? "alsa" : "mtk",
+                S.unpaced, S.out_alsa ? "alsa"
+                          : (S.out_kindle ? "kindle" : "mtk"),
                 mono_ms() - g_started_ms,
                 S.external_active, S.external_done,
 #ifdef AUDIOOUT_WITH_LIBAV
@@ -1682,7 +1814,7 @@ tick_bookkeeping(void) {
      * legacy path owns the retry UX for that case.  The first-buffer burst
      * (M0: ~1.5 s accepted in one tick) rides out on the reset below. */
     if (!S.paused && probe_seen && (S.queue_len > 0 || !S.all_fed)) {
-        long long acc = (long long)(acc_bytes / OUT_BYTES_PER_MS);
+        long long acc = bytes_to_ms(acc_bytes);
         if (wall_now - S.pace_arm_ms < 3000) {
             /* Sink warm-up: the initial buffer burst plus the auto-pause
              * the sync flow issues right after play both look like
@@ -1793,6 +1925,8 @@ int
 main(int argc, char **argv) {
     g_started_ms = mono_ms();
 
+    int sink_given = 0;
+    int probe_only = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--socket") && i + 1 < argc) g_socket_path = argv[++i];
         else if (!strcmp(argv[i], "--fifo") && i + 1 < argc)
@@ -1802,16 +1936,19 @@ main(int argc, char **argv) {
             g_channels = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--volume") && i + 1 < argc)
             S.volume = atof(argv[++i]);
-        else if (!strcmp(argv[i], "--sink") && i + 1 < argc)
+        else if (!strcmp(argv[i], "--sink") && i + 1 < argc) {
             g_sink_name = argv[++i];
+            sink_given = 1;
+        }
         else if (!strcmp(argv[i], "--output") && i + 1 < argc)
             g_output = argv[++i];
         else if (!strcmp(argv[i], "--alsa-device") && i + 1 < argc)
             snprintf(S.alsa_device, sizeof S.alsa_device, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--probe")) probe_only = 1;
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             printf("usage: audioout [--socket PATH] [--fifo PATH]"
                    " [--rate HZ] [--channels N] [--volume 0-4]"
-                   " [--sink ELEMENT] [--output auto|mtk|alsa]"
+                   " [--sink ELEMENT] [--output auto|mtk|alsa|kindle]"
                    " [--alsa-device STR]\n");
             return 0;
         }
@@ -1832,11 +1969,18 @@ main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
+    /* /usr/lib is where the Kindle firmware keeps its GStreamer and its
+     * ld.so.cache is not guaranteed to name it. */
     const char *names[] = {
-        "libgstreamer-1.0.so.0", "/lib/libgstreamer-1.0.so.0", NULL,
+        "libgstreamer-1.0.so.0", "/lib/libgstreamer-1.0.so.0",
+        "/usr/lib/libgstreamer-1.0.so.0", NULL,
     };
     for (int i = 0; names[i] && !G.gst; i++) {
+        /* NOW catches a half-resolvable build early; the Kindle ships a
+         * stripped GStreamer whose optional deps can fail eager binding,
+         * so fall back to LAZY rather than losing the output entirely. */
         G.gst = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
+        if (!G.gst) G.gst = dlopen(names[i], RTLD_LAZY | RTLD_GLOBAL);
         if (G.gst) log_line("dlopened %s", names[i]);
     }
     if (!G.gst) {
@@ -1844,6 +1988,8 @@ main(int argc, char **argv) {
         return 2;
     }
     G.gobj = dlopen("libgobject-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    if (!G.gobj)
+        G.gobj = dlopen("/usr/lib/libgobject-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
 
 #define BIND(field, name)                                   \
     G.field = dlsym(G.gst, name);                           \
@@ -1866,6 +2012,8 @@ main(int argc, char **argv) {
     G.gst_element_query_position = dlsym(G.gst, "gst_element_query_position");
     G.gst_element_get_state = dlsym(G.gst, "gst_element_get_state");
     G.gst_element_factory_find = dlsym(G.gst, "gst_element_factory_find");
+    G.gst_element_send_event = dlsym(G.gst, "gst_element_send_event");
+    G.gst_event_new_flush_start = dlsym(G.gst, "gst_event_new_flush_start");
     if (G.gobj)
         G.g_object_set = dlsym(G.gobj, "g_object_set");
     if (!G.gst_element_query_position)
@@ -1876,12 +2024,18 @@ main(int argc, char **argv) {
     G.gst_init(NULL, NULL);
 
     /* Output selection.  auto: the MTK vendor sink when present, else the
-     * bluealsa ALSA PCM. */
+     * Kindle firmware's mixersink, else the bluealsa ALSA PCM. */
     if (!strcmp(g_output, "alsa")) S.out_alsa = 1;
+    else if (!strcmp(g_output, "kindle")) S.out_kindle = 1;
     else if (!strcmp(g_output, "auto")) {
-        S.out_alsa = !(G.gst_element_factory_find
-                       && G.gst_element_factory_find("mtkbtmwrpcaudiosink"));
+        int has_mtk = G.gst_element_factory_find
+                      && G.gst_element_factory_find("mtkbtmwrpcaudiosink");
+        int has_mixersink = G.gst_element_factory_find
+                      && G.gst_element_factory_find("mixersink");
+        S.out_alsa = !has_mtk && !has_mixersink;
+        S.out_kindle = !has_mtk && has_mixersink;
     }
+    if (S.out_kindle && !sink_given) g_sink_name = "mixersink";
     if (S.out_alsa) {
         /* The bluealsa PCM type is defined by an ALSA plugin .so.  The
          * firmware ships one in /lib/alsa-lib on the generations that run
@@ -1906,8 +2060,32 @@ main(int argc, char **argv) {
         }
         log_line("output: alsa (device %s)",
                  S.alsa_device[0] ? S.alsa_device : "(set per play)");
+    } else if (S.out_kindle) {
+        log_line("output: kindle (%s, clocked mixersink)", g_sink_name);
+        /* audiomgrd routes a mixer stream only while it holds 'Music'
+         * focus, and it re-ramps gain on every setFocus, so take it once
+         * here rather than per clip.  Not in --probe: that must not
+         * touch the device. */
+        if (!probe_only)
+            system("lipc-set-prop com.lab126.audiomgrd setFocus 'Music' 2>/dev/null");
     } else {
         log_line("output: mtk (%s)", g_sink_name);
+    }
+    if (probe_only) {
+        /* --probe: everything up to here actually ran (the ELF loads, the
+         * device GStreamer resolved, its factory list was read), so this
+         * is the real "can this device run the daemon" answer -- unlike
+         * --help, which exits before any of it.  Used by the Kindle
+         * bring-up path in ttsengine.lua. */
+        /* ALSA output does not use a GStreamer sink at all, so there is
+         * nothing to look up there. */
+        int have_sink = S.out_alsa
+                        || !G.gst_element_factory_find
+                        || G.gst_element_factory_find(g_sink_name);
+        printf("output=%s sink=%s present=%d\n",
+               S.out_alsa ? "alsa" : (S.out_kindle ? "kindle" : "mtk"),
+               S.out_alsa ? "-" : g_sink_name, have_sink);
+        return have_sink ? 0 : 3;
     }
 
     unlink(g_socket_path);
@@ -1929,7 +2107,7 @@ main(int argc, char **argv) {
     log_line("listening on %s (fifo %s, %d Hz x %d ch)", g_socket_path,
              S.fifo_path, g_rate, g_channels);
 
-    if (!S.out_alsa) claim_exclusive_socket();
+    if (!S.out_alsa && !S.out_kindle) claim_exclusive_socket();
     /* The pipeline builds lazily on the first play command: the vendor
      * sink's init can block for many seconds with no A2DP peer. */
     log_line("ready (pipeline builds on first play)");

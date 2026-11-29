@@ -9,6 +9,7 @@ as their first parameter to access settings and engine state.
 --]]
 
 local _ = require("audiobook_gettext")
+local Device = require("device")
 local T = require("ffi/util").template
 local UIManager = require("ui/uimanager")
 local InfoMessage = require("ui/widget/infomessage")
@@ -224,24 +225,29 @@ function MenuBuilder.buildVoiceSettingsMenu(plugin)
         })
     end
 
-    -- Tier 2 audio output daemon (Kobo MTK Bluetooth only), also reachable
-    -- from the read-along overlay's TTS settings picker.  Default on: it
-    -- is the only MTK pipeline since the wrapper removal; a failure
-    -- degrades the session to the legacy path.
-    if plugin.bt_manager and plugin.bt_manager:isMtkKobo() then
+    -- Tier 2 audio output daemon (Kobo MTK Bluetooth and Kindle
+    -- mixersink), also reachable from the read-along overlay's TTS
+    -- settings picker.  Default on for MTK (it is the only pipeline since
+    -- the wrapper removal); on Kindle it removes the per-sentence player
+    -- spawn (issue #114) but ships off until it has been validated on a
+    -- device, so the setting there is opt-in.  A failure inside it always
+    -- degrades to the legacy path for the session.
+    if plugin.bt_manager and (plugin.bt_manager:isMtkKobo()
+            or Device:isKindle()) then
+        local default_on = not Device:isKindle()
         table.insert(menu, {
             text = _("Use audio output daemon"),
             checked_func = function()
-                return plugin:getSetting("audioout_enabled", true)
+                return plugin:getSetting("audioout_enabled", default_on)
             end,
             callback = function()
-                plugin:toggleSetting("audioout_enabled", true)
+                plugin:toggleSetting("audioout_enabled", default_on)
             end,
             help_text = _(
                 "Routes read-aloud audio through a background daemon that "
-                .. "keeps the Bluetooth pipeline open between sentences and "
-                .. "tracks real playback position. On by default; turning "
-                .. "it off uses the legacy per-play pipeline."
+                .. "keeps the audio pipeline open between sentences and "
+                .. "tracks real playback position. Turning it off uses the "
+                .. "legacy per-play pipeline."
             ),
         })
     end
@@ -2300,25 +2306,28 @@ function MenuBuilder.showTtsSettingsPicker(plugin)
             end
         end,
     })
-    -- Tier 2 audio output daemon (Kobo MTK Bluetooth only).  Owns the
-    -- pipeline across sentences: no restart churn, real playback clock,
-    -- deterministic completion.  Default on (the only MTK pipeline since
-    -- the wrapper removal); a failure degrades the session to the legacy
-    -- path.
-    if plugin.bt_manager and plugin.bt_manager:isMtkKobo() then
+    -- Tier 2 audio output daemon (Kobo MTK Bluetooth and Kindle
+    -- mixersink).  Owns the pipeline across sentences: no restart churn,
+    -- real playback clock, deterministic completion.  Default on for MTK
+    -- (the only pipeline since the wrapper removal); opt-in on Kindle
+    -- until it has been validated on a device.  A failure always
+    -- degrades the session to the legacy path.
+    if plugin.bt_manager and (plugin.bt_manager:isMtkKobo()
+            or Device:isKindle()) then
+        local default_on = not Device:isKindle()
         table.insert(items, {
             text = _("Use audio output daemon"),
             checked_func = function()
-                return plugin:getSetting("audioout_enabled", true)
+                return plugin:getSetting("audioout_enabled", default_on)
             end,
             callback = function()
-                plugin:toggleSetting("audioout_enabled", true)
+                plugin:toggleSetting("audioout_enabled", default_on)
             end,
             help_text = _(
                 "Routes read-aloud audio through a background daemon that " ..
-                "keeps the Bluetooth pipeline open between sentences and " ..
-                "tracks real playback position. On by default; turning " ..
-                "it off uses the legacy per-play pipeline.")
+                "keeps the audio pipeline open between sentences and " ..
+                "tracks real playback position. Turning it off uses the " ..
+                "legacy per-play pipeline.")
         })
     end
     if backend == plugin.tts_engine.BACKENDS.PIPER then

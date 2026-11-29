@@ -274,6 +274,18 @@ Kobo `mtkbtd` is different — see `btmediacontrol.lua` and the AirPods doc.
 paired and connected. `aplay -l`, `aplay -L`, `/dev/snd/`, and PulseAudio are
 all empty.
 
+**Read-aloud path:** the `audioout` daemon can drive the firmware
+`mixersink` directly (`--output kindle`): one persistent
+`filesrc(fifo) ! rawaudioparse ! audioconvert ! caps(clip rate) ! queue !
+mixersink stream-type=Music sync=true` pipeline across sentences, with
+silence between them and a probe-measured clock. This replaces the
+per-sentence bundled-player spawn (and its one-second silence tail) that
+made speech hitch at every sentence boundary (issue #114). It ships
+**off** on Kindle until validated on hardware: enable **Use audio output
+daemon** in Voice settings. Any failure falls back to the per-sentence
+player for the rest of the session. Design notes and measurements:
+`dev/audioout/PLAN.md` ("Kindle output (M5)").
+
 Amazon routes BT audio internally through `btfd` via a proprietary pipe. There
 is **no known userspace path** to inject PCM data into this pipe from a
 third-party process.

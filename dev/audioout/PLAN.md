@@ -110,7 +110,44 @@ old lock's error band).
 | M2 | MediaEngine wired (ffmpeg decodes to raw PCM piped into the daemon), seek support | audiobook playback on MTK |
 | M3 | Orphan sweep knows the daemon; bugreport/generate-report audioout sections. Pipeline deletion REVISED: the wrapper paths stay as the session fallback (daemon missing, BT disconnected, start failure all route there); deletion is deferred until v0.3.0 has soaked | diagnostics + lifecycle |
 | M4 | BlueZ Kobo (ALSA/BlueALSA output inside the same daemon) | implemented post-v0.3.0 (commit `22c8d81`): output auto-detects, bluealsa PCM via dlopen'd libasound, hardware-delay clock; TTS read-along and media path wired. BlueZ hardware validation still pending (needs a Libra 2, Io or Sage) |
-| later | Kindle (mixersink via dlopen), PocketBook, Android | - |
+| M5 | Kindle (firmware `mixersink` via dlopen, clocked sink, clip rate kept) | implemented 2026-11-28: `--output kindle` builds `filesrc ! rawaudioparse ! audioconvert ! caps(clip rate) ! queue ! mixersink stream-type=Music sync=true`; TTS path prefers it and falls back to the per-sentence spawn for the session (see below) |
+| later | PocketBook, Android | - |
+
+## Kindle output (M5, 2026-11-28)
+
+Issue #114's remaining cost per sentence was the spawn + one full second of
+`kindle/gst-play` silence tail, part of a path that never changed since
+M0 only added instrumentation. The daemon now has a Kindle sink family:
+
+- `--output kindle` (or `auto`, which picks it when the firmware has a
+  `mixersink` factory and no MTK sink). Pipeline:
+  `filesrc(fifo) ! rawaudioparse ! audioconvert ! caps(rate=clip,
+  channels=clip) ! queue ! mixersink stream-type=Music sync=true`.
+  The mixersink is a CLOCKED sink; unlike the MTK firehose it renders in
+  real time, so the clip rate is passed straight through and the probe
+  clock (`out_bps`, now per-pipeline) advances at wall speed.
+- The daemon takes `com.lab126.audiomgrd setFocus Music` once at startup
+  instead of the per-session keepalive doing it; the keepalive
+  `gst-launch` stream is stopped when the daemon takes over (two
+  mixersink streams on one datapath would fight). Idle silence from the
+  feed loop is the keepalive now.
+- Pause keeps feeding rate-limited silence: audiomgrd suspends the A2DP
+  datapath once the mixer starves, which turned every pause into a
+  ~1 s re-attach on resume on this platform.
+- Teardown hardening this needed: a clocked sink can stall inside
+  `set_state(NULL)` (reproduced on host with `fakesink sync=true`,
+  roughly one teardown in five). `pipeline_teardown` now sends
+  flush-start, which wakes the clock wait, and a 3 s watchdog thread
+  exits the process if `set_state` still blocks, so the client respawns
+  (the same recovery the old get_state guard intended, which could not
+  run because `set_state` blocks first).
+- Client: `TTSEngine` tries the daemon before the per-sentence spawn
+  (soft start: any failure falls back for the session), with a
+  `--help` ABI probe so the soft-float PW2/PW4 firmware is skipped
+  without an 8 s failed startup.
+- Testing: 29-check protocol suite (host, `--sink fakesink`) passes on
+  both `kindle` and `mtk` outputs, 10 runs each. On-device validation
+  still pending (no PW12 reachable as of 2026-11-28).
 
 ## Release
 

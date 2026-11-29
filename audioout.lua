@@ -135,11 +135,18 @@ function AudioOut:start()
     -- custom socket path does not end in .sock (the daemon cannot open a
     -- fifo that collides with the socket file).
     local fifo = self:fifoPath()
+    -- output selects the sink family: auto (MTK/kindle/bluealsa probe),
+    -- or an explicit one. Kindle passes "kindle" so a device with a stray
+    -- MTK factory is never misdetected.
+    local output_arg = ""
+    if self.output and self.output ~= "" then
+        output_arg = string.format(' --output %s', self.output)
+    end
     local cmd = string.format(
-        '%s --socket "%s" --fifo "%s" --rate %d --channels %d --volume %.2f' ..
+        '%s --socket "%s" --fifo "%s" --rate %d --channels %d --volume %.2f%s' ..
         ' > /dev/null 2>> "%s" &',
         self.daemon_path, self.socket_path, fifo,
-        self.rate, self.channels, self.volume, self.log_path)
+        self.rate, self.channels, self.volume, output_arg, self.log_path)
     logger.dbg("AudioOut: spawning daemon:", cmd)
     os.execute(cmd)
     local attempts = math.ceil(self.STARTUP_WAIT_MS / 100)

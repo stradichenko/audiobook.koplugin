@@ -197,10 +197,14 @@ fi
 # Kobo BT abstract socket
 BT_SOCKET=$(cat /proc/net/unix 2>/dev/null | grep -i 'kobo\|mtk\|bluetooth' | head -5 || echo "none")
 
-# audioout daemon (Tier 2)
+# audioout daemon (Tier 2).  ".bin" counts: release zips rename ELF
+# binaries on extraction, and the plugin renames them back on first use
+# (so a device that never played read-aloud still shows the .bin form).
 AO_BINARY="not found"
 PLUGIN_AO="kobo-tts-bundle/audiobook.koplugin/audioout/audioout"
 [ -f "$PLUGIN_AO" ] || PLUGIN_AO="/mnt/onboard/.adds/koreader/plugins/audiobook.koplugin/audioout/audioout"
+[ -f "$PLUGIN_AO" ] || PLUGIN_AO="$PLUGIN_DIR/audioout/audioout"
+[ -f "$PLUGIN_AO" ] || PLUGIN_AO="$PLUGIN_DIR/audioout/audioout.bin"
 [ -f "$PLUGIN_AO" ] && AO_BINARY="present"
 AO_RUNNING=$(pgrep -c audioout 2>/dev/null || echo 0)
 AO_SOCKET="absent"
