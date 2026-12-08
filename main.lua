@@ -518,6 +518,142 @@ end
 --- Arrange list for the large bar's buttons (KOReader's SortWidget: tap an
 --- item, move it with the arrows). Saves bar_button_order and lays the
 --- open bars out again.
+function Audiobook:_refreshOpenPlaybackBars()
+    for _i, owner in ipairs({ self.media_sync, self.sync_controller }) do
+        local bar = owner and owner.playback_bar
+        if bar and bar.refreshLayout then pcall(bar.refreshLayout, bar) end
+    end
+end
+
+function Audiobook:_isBarButtonVisible(id)
+    if id == "play" then return true end
+    local hidden = self:getSetting("bar_hidden_buttons", nil)
+    return not (type(hidden) == "table" and hidden[id] == true)
+end
+
+function Audiobook:_toggleBarButtonVisibility(id)
+    if id == "play" then return end
+    local hidden = self:getSetting("bar_hidden_buttons", nil)
+    local copy = {}
+    if type(hidden) == "table" then
+        for k, v in pairs(hidden) do
+            if v then copy[k] = true end
+        end
+    end
+    if copy[id] then
+        copy[id] = nil
+    else
+        copy[id] = true
+    end
+    self:setSetting("bar_hidden_buttons", copy)
+    self:_refreshOpenPlaybackBars()
+end
+
+function Audiobook:_buildBarVisibilitySubmenu()
+    local ok, ABP = pcall(dofile, PLUGIN_PATH .. "audiobookplayer.lua")
+    local items = {}
+    if ok and ABP and ABP.BAR_ITEMS then
+        for _i, it in ipairs(ABP.BAR_ITEMS) do
+            if it.id ~= "play" then
+                local btn_id = it.id
+                table.insert(items, {
+                    text = it.label(),
+                    keep_menu_open = true,
+                    checked_func = function()
+                        return self:_isBarButtonVisible(btn_id)
+                    end,
+                    callback = function(touchmenu_instance)
+                        self:_toggleBarButtonVisibility(btn_id)
+                        if touchmenu_instance then touchmenu_instance:updateItems() end
+                    end,
+                })
+            end
+        end
+    end
+    return items
+end
+
+function Audiobook:_buildSkipAmountSubmenu(setting_key, title_str, default_secs)
+    local presets = { 5, 10, 15, 30, 45, 60 }
+    local items = {}
+    for _i, secs in ipairs(presets) do
+        table.insert(items, {
+            text = T(_("%1 s"), secs),
+            checked_func = function()
+                return (tonumber(self:getSetting(setting_key, default_secs)) or default_secs) == secs
+            end,
+            callback = function()
+                self:setSetting(setting_key, secs)
+                self:_refreshOpenPlaybackBars()
+            end,
+        })
+    end
+    table.insert(items, {
+        text = _("Custom..."),
+        keep_menu_open = true,
+        callback = function(touchmenu_instance)
+            local SpinWidget = require("ui/widget/spinwidget")
+            local cur = tonumber(self:getSetting(setting_key, default_secs)) or default_secs
+            UIManager:show(SpinWidget:new{
+                title_text = title_str,
+                value = math.max(1, math.floor(cur)),
+                value_min = 1,
+                value_max = 300,
+                value_step = 1,
+                value_hold_step = 5,
+                unit = _("s"),
+                ok_text = _("Set"),
+                callback = function(spin)
+                    self:setSetting(setting_key, math.max(1, math.floor(spin.value)))
+                    self:_refreshOpenPlaybackBars()
+                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                end,
+            })
+        end,
+    })
+    return items
+end
+
+function Audiobook:_buildAutoRewindSubmenu()
+    local presets = { 0, 2, 3, 5, 10, 15, 30 }
+    local items = {}
+    for _i, secs in ipairs(presets) do
+        table.insert(items, {
+            text = secs == 0 and _("Off") or T(_("%1 s"), secs),
+            checked_func = function()
+                return (tonumber(self:getSetting("auto_rewind_on_resume", 0)) or 0) == secs
+            end,
+            callback = function()
+                self:setSetting("auto_rewind_on_resume", secs)
+            end,
+        })
+    end
+    table.insert(items, {
+        text = _("Custom..."),
+        keep_menu_open = true,
+        callback = function(touchmenu_instance)
+            local SpinWidget = require("ui/widget/spinwidget")
+            local cur = tonumber(self:getSetting("auto_rewind_on_resume", 0)) or 0
+            UIManager:show(SpinWidget:new{
+                title_text = _("Auto-rewind on resume"),
+                info_text = _("Rewind playback by this many seconds whenever you resume after pausing (0 to disable)."),
+                value = math.max(0, math.floor(cur)),
+                value_min = 0,
+                value_max = 120,
+                value_step = 1,
+                value_hold_step = 5,
+                unit = _("s"),
+                ok_text = _("Set"),
+                callback = function(spin)
+                    self:setSetting("auto_rewind_on_resume", math.max(0, math.floor(spin.value)))
+                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                end,
+            })
+        end,
+    })
+    return items
+end
+
 function Audiobook:_arrangeBarButtons()
     local ok, ABP = pcall(dofile, PLUGIN_PATH .. "audiobookplayer.lua")
     if not (ok and ABP and ABP.barOrder) then
@@ -539,10 +675,7 @@ function Audiobook:_arrangeBarButtons()
             local ids = {}
             for _i, it in ipairs(sw.item_table) do table.insert(ids, it.id) end
             self:setSetting("bar_button_order", ids)
-            for _i, owner in ipairs({ self.media_sync, self.sync_controller }) do
-                local bar = owner and owner.playback_bar
-                if bar and bar.refreshLayout then pcall(bar.refreshLayout, bar) end
-            end
+            self:_refreshOpenPlaybackBars()
         end,
     }
     UIManager:show(sw)
@@ -1201,15 +1334,72 @@ function Audiobook:addToMainMenu(menu_items)
                         help_text = _("A taller player bar with bigger buttons that are easier to hit. Off by default. Applies the next time playback starts."),
                     },
                     {
+                        text_func = function()
+                            local secs = tonumber(self:getSetting("auto_rewind_on_resume", 0)) or 0
+                            if secs <= 0 then
+                                return _("Auto-rewind on resume: Off")
+                            end
+                            return T(_("Auto-rewind on resume: %1 s"), math.floor(secs))
+                        end,
+                        sub_item_table_func = function()
+                            return self:_buildAutoRewindSubmenu()
+                        end,
+                        help_text = _("Automatically rewind audiobook or read-along playback by the chosen number of seconds whenever you resume from pause."),
+                    },
+                    {
+                        text = _("Rewind / forward buttons"),
+                        sub_item_table = {
+                            {
+                                text_func = function()
+                                    local s = tonumber(self:getSetting("skip_back_seconds", 30)) or 30
+                                    return T(_("Rewind amount: %1 s"), math.max(1, math.floor(s)))
+                                end,
+                                sub_item_table_func = function()
+                                    return self:_buildSkipAmountSubmenu("skip_back_seconds", _("Rewind amount"), 30)
+                                end,
+                                help_text = _("How many seconds the rewind button jumps back in audiobooks (and in read-along books when sentence mode is off)."),
+                            },
+                            {
+                                text_func = function()
+                                    local s = tonumber(self:getSetting("skip_forward_seconds", 30)) or 30
+                                    return T(_("Forward amount: %1 s"), math.max(1, math.floor(s)))
+                                end,
+                                sub_item_table_func = function()
+                                    return self:_buildSkipAmountSubmenu("skip_forward_seconds", _("Forward amount"), 30)
+                                end,
+                                help_text = _("How many seconds the forward button jumps ahead in audiobooks (and in read-along books when sentence mode is off)."),
+                            },
+                            {
+                                text = _("Read-along books: Previous / next sentence"),
+                                keep_menu_open = true,
+                                checked_func = function()
+                                    return self:getSetting("readalong_skip_mode", "time") == "sentence"
+                                end,
+                                callback = function(touchmenu_instance)
+                                    local cur = self:getSetting("readalong_skip_mode", "time")
+                                    self:setSetting("readalong_skip_mode", cur == "sentence" and "time" or "sentence")
+                                    self:_refreshOpenPlaybackBars()
+                                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                                end,
+                                help_text = _("When enabled, the rewind and forward buttons jump to the previous or next sentence in EPUB 3 Media Overlay read-along books (such as Storyteller books). Standalone audiobooks still use the configured rewind/forward seconds."),
+                            },
+                        },
+                        help_text = _("Configure the rewind and forward button jump amounts, or switch them to previous/next sentence for read-along books."),
+                    },
+                    {
+                        text = _("Status bar buttons"),
+                        sub_item_table_func = function()
+                            return self:_buildBarVisibilitySubmenu()
+                        end,
+                        help_text = _("Choose which buttons are shown or hidden on the player status bar. Changes apply immediately to any open bar."),
+                    },
+                    {
                         text = _("Arrange the bar's buttons"),
                         keep_menu_open = true,
-                        enabled_func = function()
-                            return self:getSetting("large_mini_bar", false) and true or false
-                        end,
                         callback = function()
                             self:_arrangeBarButtons()
                         end,
-                        help_text = _("Tap an item, then move it with the arrows. Buttons above \"Title and time\" sit to its left, those below it to its right; ✕ stays at the end. Each bar shows only the buttons that apply to it. Large player bar only."),
+                        help_text = _("Tap an item, then move it with the arrows. Buttons above \"Title and time\" sit to its left, those below it to its right; ✕ stays at the end. Each bar shows only the buttons that apply to it and are not hidden."),
                     },
                     {
                         text = _("Line-by-line view in the full-screen player"),
@@ -4561,7 +4751,11 @@ function Audiobook:onShowReaderMenu()
     if not self:_pauseOnMenu() then return end
     if self.sync_controller and self.sync_controller:isPlaying() then
         self._paused_by_menu = true
-        self.sync_controller:pause()
+        self.sync_controller:pause(true)
+    end
+    if self.media_sync and self.media_sync:isPlaying() then
+        self._media_paused_by_menu = true
+        self.media_sync:pause(true)
     end
 end
 
@@ -4570,7 +4764,13 @@ function Audiobook:onCloseReaderMenu()
     if self._paused_by_menu then
         self._paused_by_menu = false
         if self.sync_controller and self.sync_controller:isPaused() then
-            self.sync_controller:resume()
+            self.sync_controller:resume(true)
+        end
+    end
+    if self._media_paused_by_menu then
+        self._media_paused_by_menu = false
+        if self.media_sync and self.media_sync:isPaused() then
+            self.media_sync:resume(true)
         end
     end
 end
@@ -4581,7 +4781,11 @@ function Audiobook:onShowConfigMenu()
     if not self:_pauseOnMenu() then return end
     if self.sync_controller and self.sync_controller:isPlaying() then
         self._paused_by_menu = true
-        self.sync_controller:pause()
+        self.sync_controller:pause(true)
+    end
+    if self.media_sync and self.media_sync:isPlaying() then
+        self._media_paused_by_menu = true
+        self.media_sync:pause(true)
     end
 end
 
@@ -4590,7 +4794,13 @@ function Audiobook:onCloseConfigMenu()
     if self._paused_by_menu then
         self._paused_by_menu = false
         if self.sync_controller and self.sync_controller:isPaused() then
-            self.sync_controller:resume()
+            self.sync_controller:resume(true)
+        end
+    end
+    if self._media_paused_by_menu then
+        self._media_paused_by_menu = false
+        if self.media_sync and self.media_sync:isPaused() then
+            self.media_sync:resume(true)
         end
     end
 end

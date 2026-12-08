@@ -98,6 +98,8 @@ local AudiobookPlayer = InputContainer:extend{
     -- current / next sentence, see setLines) in place of the cover, plus a
     -- sync row.
     large_mini_bar = false,
+    overlay_mode = false,
+    has_sentences = false,
     lines_mode = false,
     -- TTS read-along only: hide_tts_progress_bar drops the scrubber row from
     -- the full player (the widget still exists for the scrub/seek code).
@@ -404,7 +406,7 @@ function AudiobookPlayer:setupUI()
 
     -- ── Playback controls: all same size ──
     self.skip_back_button = Button:new{
-        text = "⏴30",
+        text = self:_skipBackLabel(false),
         width = button_size,
         height = button_size,
         text_font_size = 13,
@@ -448,7 +450,7 @@ function AudiobookPlayer:setupUI()
     }
 
     self.skip_forward_button = Button:new{
-        text = "30⏵",
+        text = self:_skipForwardLabel(false),
         width = button_size,
         height = button_size,
         text_font_size = 13,
@@ -664,242 +666,10 @@ function AudiobookPlayer:setupUI()
     self.dimen.y = 0
 
     -- ── Mini-player bar (shown when minimized) ──
-    self._mini_height = Screen:scaleBySize(44)
-    local mini_btn_size = self._mini_height - 20  -- keep clear of the mini bar border
-
-    self._mini_play_pause = Button:new{
-        text = self.is_playing and "⏸" or "▶",
-        width = mini_btn_size,
-        height = mini_btn_size,
-        text_font_size = 18,
-        callback = function() self:onPlayPause() end,
-        bordersize = 0,
-        show_parent = self,
-    }
-
-    self._mini_close = Button:new{
-        text = "✕",
-        width = mini_btn_size,
-        height = mini_btn_size,
-        text_font_size = 16,
-        callback = function() self:onClose() end,
-        bordersize = 0,
-        show_parent = self,
-    }
-
-    local refocus_group = {}
-    if self.on_refocus then
-        self._mini_refocus = Button:new{
-            text = "○",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 18,
-            callback = function() self:onRefocus() end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        refocus_group = {
-            self._mini_refocus,
-            HorizontalSpan:new{ width = math.floor(spacing / 2) },
-        }
-    end
-
-    -- Center: title + time stacked and centered.
-    -- Width is reduced as optional side button groups are added; the actual
-    -- TextWidgets are created after center_max_width is final.
-    local center_max_width = self.width - mini_btn_size * 2 - spacing * 4
-    if self.on_refocus then
-        center_max_width = center_max_width - mini_btn_size - spacing
-    end
-
-    -- Read-along: live sync-offset nudge buttons.  The sync loop reads the
-    -- setting every tick, so each press shifts the highlight immediately;
-    -- the new value flashes in the mini time display until the next
-    -- regular time update overwrites it.
-    -- TTS: this slot holds the speed button and the settings gear.  TTS has no
-    -- full-screen player, so the gear is the way into voice, speed, pauses,
-    -- volume and the sleep timer.
-    local nudge_group = {}
-    if self.tts_mode then
-        self._mini_speed = Button:new{
-            text = self:_speedText(),
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 11,
-            callback = function() self:onSpeed() end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        self._mini_settings = Button:new{
-            text = "⚙",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 16,
-            callback = function() self:onTtsSettings() end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        center_max_width = center_max_width - (mini_btn_size + spacing) * 2
-        nudge_group = {
-            self._mini_speed,
-            HorizontalSpan:new{ width = spacing },
-            self._mini_settings,
-            HorizontalSpan:new{ width = spacing },
-        }
-    elseif self.on_sync_nudge then
-        local function nudge(delta_ms)
-            self:_nudgeSync(delta_ms)
-        end
-        self._mini_sync_minus = Button:new{
-            text = "−",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 16,
-            callback = function() nudge(-100) end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        self._mini_sync_plus = Button:new{
-            text = "+",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 16,
-            callback = function() nudge(100) end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        center_max_width = center_max_width - (mini_btn_size + spacing) * 2
-        nudge_group = {
-            self._mini_sync_minus,
-            HorizontalSpan:new{ width = spacing },
-            self._mini_sync_plus,
-            HorizontalSpan:new{ width = spacing },
-        }
-    end
-
-    -- Volume nudge buttons (♪− / ♪+).  These belong to audiobook and music
-    -- playback; TTS reaches volume from its settings gear instead, so its
-    -- mini bar stays uncluttered.
-    local vol_group = {}
-    if not self.tts_mode and self.on_volume then
-        self._mini_vol_minus = Button:new{
-            text = "♪−",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 13,
-            callback = function() self:_applyVolume(-10) end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        self._mini_vol_plus = Button:new{
-            text = "♪+",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 13,
-            callback = function() self:_applyVolume(10) end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        center_max_width = center_max_width - (mini_btn_size + spacing) * 2
-        vol_group = {
-            self._mini_vol_minus,
-            HorizontalSpan:new{ width = spacing },
-            self._mini_vol_plus,
-            HorizontalSpan:new{ width = spacing },
-        }
-    end
-
-    -- Chapter list on the mini bar (overlay): avoids expanding the fullscreen
-    -- player just to tap ☰, which was crashing on Boox.
-    local chapter_group = {}
-    if self.on_chapter_list then
-        self._mini_chapters = Button:new{
-            text = "☰",
-            width = mini_btn_size,
-            height = mini_btn_size,
-            text_font_size = 16,
-            callback = function() self:onChapterList() end,
-            bordersize = 0,
-            show_parent = self,
-        }
-        center_max_width = center_max_width - mini_btn_size - spacing
-        chapter_group = {
-            self._mini_chapters,
-            HorizontalSpan:new{ width = spacing },
-        }
-    end
-
-    -- Create the centered title stack now that side buttons have reserved
-    -- their full width, so the text cannot overlap the volume/sync buttons.
-    -- TTS carries no time on the bar: read-along has no meaningful clock
-    -- (there is no audio timeline, only sentences), so the line is dropped.
-    self._mini_title = TextWidget:new{
-        text = (self.chapter_title and self.chapter_title ~= "" and self.chapter_title)
-            or self.output_name or self.title or _("Audiobook"),
-        face = Font:getFace("cfont", 13),
-        max_width = center_max_width,
-        truncate_left = false,
-    }
-    local mini_center
-    if self.tts_mode then
-        self._mini_time = nil
-        mini_center = VerticalGroup:new{
-            align = "center",
-            self._mini_title,
-        }
-    else
-        self._mini_time = TextWidget:new{
-            text = self.current_time_str or "",
-            face = Font:getFace("cfont", 11),
-            max_width = center_max_width,
-        }
-        mini_center = VerticalGroup:new{
-            align = "center",
-            self._mini_title,
-            self._mini_time,
-        }
-    end
-
-    local mini_row = HorizontalGroup:new{
-        align = "center",
-        HorizontalSpan:new{ width = spacing },
-        self._mini_play_pause,
-        HorizontalSpan:new{ width = spacing },
-        chapter_group[1] or HorizontalSpan:new{ width = 0 },
-        chapter_group[2] or HorizontalSpan:new{ width = 0 },
-        vol_group[1] or HorizontalSpan:new{ width = 0 },
-        vol_group[2] or HorizontalSpan:new{ width = 0 },
-        vol_group[3] or HorizontalSpan:new{ width = 0 },
-        vol_group[4] or HorizontalSpan:new{ width = 0 },
-        CenterContainer:new{
-            dimen = Geom:new{ w = center_max_width, h = self._mini_height },
-            self:_keepMiniCenter(mini_center),
-        },
-        nudge_group[1] or HorizontalSpan:new{ width = 0 },
-        nudge_group[2] or HorizontalSpan:new{ width = 0 },
-        nudge_group[3] or HorizontalSpan:new{ width = 0 },
-        nudge_group[4] or HorizontalSpan:new{ width = 0 },
-        HorizontalSpan:new{ width = spacing },
-        refocus_group[1] or HorizontalSpan:new{ width = 0 },
-        refocus_group[2] or HorizontalSpan:new{ width = 0 },
-        self._mini_close,
-        HorizontalSpan:new{ width = spacing },
-    }
-    self._mini_bar = FrameContainer:new{
-        width = self.width,
-        height = self._mini_height,
-        background = self:_getThemeBackground(),
-        bordersize = Size.border.thin,
-        padding = 0,
-        CenterContainer:new{
-            dimen = Geom:new{ w = self.width, h = self._mini_height - Size.border.thin * 2 },
-            mini_row,
-        },
-    }
-
-    -- Optional large bar: replaces the widgets built above.
     if self.large_mini_bar then
         self:_buildLargeMiniBar()
+    else
+        self:_buildClassicMiniBar()
     end
 
     -- EPUB read-along mode: stay on the book page (highlights + page
@@ -1305,7 +1075,9 @@ function AudiobookPlayer:updateTimeDisplay(current_sec, total_sec, force)
         self:_fitMiniTime(text)
     end
     if self._minimized then
-        self:_dirtyChrome(self:_miniTimeDirtyRegion())
+        if self._mini_time then
+            self:_dirtyChrome(self:_miniTimeDirtyRegion())
+        end
     else
         self:_dirtyChrome(self.time_widget and self.time_widget.dimen)
     end
@@ -1642,17 +1414,63 @@ end
 -- (sync for read-along, speed and settings for TTS). Labels are for the
 -- arrange list.
 AudiobookPlayer.BAR_ITEMS = {
-    { id = "play",       label = function() return _("Play / pause") end },
-    { id = "chapters",   label = function() return _("Chapters") end },
-    { id = "vol_down",   label = function() return _("Volume down") end },
-    { id = "vol_up",     label = function() return _("Volume up") end },
-    { id = "title",      label = function() return _("— Title and time —") end },
-    { id = "sync_minus", label = function() return _("Sync earlier") end },
-    { id = "sync_plus",  label = function() return _("Sync later") end },
-    { id = "speed",      label = function() return _("Speed (text-to-speech)") end },
-    { id = "settings",   label = function() return _("Settings (text-to-speech)") end },
-    { id = "refocus",    label = function() return _("Go to the line being read") end },
+    { id = "skip_back",    label = function() return _("Rewind / previous sentence") end },
+    { id = "play",         label = function() return _("Play / pause") end },
+    { id = "skip_forward", label = function() return _("Forward / next sentence") end },
+    { id = "chapters",     label = function() return _("Chapters") end },
+    { id = "vol_down",     label = function() return _("Volume down") end },
+    { id = "vol_up",       label = function() return _("Volume up") end },
+    { id = "title",        label = function() return _("— Title and time —") end },
+    { id = "sync_minus",   label = function() return _("Sync earlier") end },
+    { id = "sync_plus",    label = function() return _("Sync later") end },
+    { id = "speed",        label = function() return _("Speed (text-to-speech)") end },
+    { id = "settings",     label = function() return _("Settings (text-to-speech)") end },
+    { id = "refocus",      label = function() return _("Go to the line being read") end },
 }
+
+--- Whether bar item `id` is shown given the saved `bar_hidden_buttons` map.
+--- Play/pause always remains visible so playback can never be stranded.
+function AudiobookPlayer.isBarButtonVisible(hidden, id)
+    if id == "play" then return true end
+    return not (type(hidden) == "table" and hidden[id] == true)
+end
+
+function AudiobookPlayer:_isBarButtonVisible(id)
+    local p = self.plugin
+    local hidden = p and p.getSetting and p:getSetting("bar_hidden_buttons", nil)
+    return AudiobookPlayer.isBarButtonVisible(hidden, id)
+end
+
+function AudiobookPlayer:_isSentenceSkipMode()
+    if self.tts_mode then return true end
+    if self.overlay_mode or self.has_sentences then
+        local p = self.plugin
+        if p and p.getSetting and p:getSetting("readalong_skip_mode", "time") == "sentence" then
+            return true
+        end
+    end
+    return false
+end
+
+function AudiobookPlayer:_skipBackLabel(_mini)
+    if self:_isSentenceSkipMode() then
+        return "⏴S"
+    end
+    local p = self.plugin
+    local secs = (p and p.getSetting and tonumber(p:getSetting("skip_back_seconds", 30))) or 30
+    secs = math.max(1, math.floor(secs))
+    return "⏴" .. tostring(secs)
+end
+
+function AudiobookPlayer:_skipForwardLabel(_mini)
+    if self:_isSentenceSkipMode() then
+        return "S⏵"
+    end
+    local p = self.plugin
+    local secs = (p and p.getSetting and tonumber(p:getSetting("skip_forward_seconds", 30))) or 30
+    secs = math.max(1, math.floor(secs))
+    return tostring(secs) .. "⏵"
+end
 
 --- The saved bar order (ids), with every known id present. Ids the saved
 --- list lacks (buttons added in a later version) keep their default side.
@@ -1700,17 +1518,23 @@ function AudiobookPlayer:_orderBar(by_id)
     for _i, id in ipairs(self:_barOrder()) do
         if id == "title" then
             side = right
-        elseif by_id[id] then
+        elseif by_id[id] and self:_isBarButtonVisible(id) then
             table.insert(side, by_id[id])
         end
     end
     return left, right
 end
 
---- Lay the large bar out again after its order changed.
+--- Lay the mini bar out again after its order, visibility, or skip settings changed.
 function AudiobookPlayer:refreshLayout()
-    if not self.large_mini_bar then return end
-    local ok, err = pcall(self._buildLargeMiniBar, self)
+    if self.skip_back_button then
+        self.skip_back_button:setText(self:_skipBackLabel(false), self.skip_back_button.width)
+    end
+    if self.skip_forward_button then
+        self.skip_forward_button:setText(self:_skipForwardLabel(false), self.skip_forward_button.width)
+    end
+    local builder = self.large_mini_bar and self._buildLargeMiniBar or self._buildClassicMiniBar
+    local ok, err = pcall(builder, self)
     if not ok then
         logger.warn("AudiobookPlayer: bar rebuild failed:", err)
         return
@@ -1830,37 +1654,234 @@ end
 --- single rule on top instead of a boxed frame.  Carries the same buttons
 --- as the classic bar and sets the same self._mini_* fields; keep the button
 --- set in sync with the classic builder in setupUI when either changes.
+function AudiobookPlayer:_clearMiniButtonRefs()
+    self._mini_play_pause = nil
+    self._mini_skip_back = nil
+    self._mini_skip_forward = nil
+    self._mini_chapters = nil
+    self._mini_vol_minus = nil
+    self._mini_vol_plus = nil
+    self._mini_sync_minus = nil
+    self._mini_sync_plus = nil
+    self._mini_speed = nil
+    self._mini_settings = nil
+    self._mini_refocus = nil
+    self._mini_close = nil
+    self._mini_title = nil
+    self._mini_time = nil
+    self._mini_center_box = nil
+end
+
+--- Classic compact mini bar (default when large_mini_bar is off).
+--- Respects bar_hidden_buttons and bar_button_order just like the large bar.
+function AudiobookPlayer:_buildClassicMiniBar()
+    self:_clearMiniButtonRefs()
+    self._mini_height = Screen:scaleBySize(44)
+    local spacing = Size.padding.default
+    local show_title = self:_isBarButtonVisible("title")
+
+    -- Count visible buttons so narrow screens shrink gracefully when many
+    -- buttons are enabled.
+    local n_buttons = 2 -- play + close
+    if self.on_skip_back and self:_isBarButtonVisible("skip_back") then n_buttons = n_buttons + 1 end
+    if self.on_skip_forward and self:_isBarButtonVisible("skip_forward") then n_buttons = n_buttons + 1 end
+    if self.on_chapter_list and self:_isBarButtonVisible("chapters") then n_buttons = n_buttons + 1 end
+    if not self.tts_mode and self.on_volume then
+        if self:_isBarButtonVisible("vol_down") then n_buttons = n_buttons + 1 end
+        if self:_isBarButtonVisible("vol_up") then n_buttons = n_buttons + 1 end
+    end
+    if self.tts_mode then
+        if self:_isBarButtonVisible("speed") then n_buttons = n_buttons + 1 end
+        if self:_isBarButtonVisible("settings") then n_buttons = n_buttons + 1 end
+    elseif self.on_sync_nudge then
+        if self:_isBarButtonVisible("sync_minus") then n_buttons = n_buttons + 1 end
+        if self:_isBarButtonVisible("sync_plus") then n_buttons = n_buttons + 1 end
+    end
+    if self.on_refocus and self:_isBarButtonVisible("refocus") then n_buttons = n_buttons + 1 end
+
+    local min_title_w = show_title and math.max(Screen:scaleBySize(110), math.floor(self.width * 0.20)) or 0
+    local n_gaps = n_buttons + (show_title and 3 or 2)
+    local max_btn = self._mini_height - 20
+    local budget = self.width - min_title_w - spacing * n_gaps
+    local mini_btn_size = math.max(Screen:scaleBySize(22), math.min(max_btn, math.floor(budget / math.max(1, n_buttons))))
+    local skip_btn_w = math.max(mini_btn_size, Screen:scaleBySize(36))
+
+    local function miniButton(text, font_size, callback, w)
+        return Button:new{
+            text = text,
+            width = w or mini_btn_size,
+            height = mini_btn_size,
+            text_font_size = font_size,
+            callback = callback,
+            bordersize = 0,
+            show_parent = self,
+        }
+    end
+
+    self._mini_play_pause = miniButton(self.is_playing and "⏸" or "▶", 18, function() self:onPlayPause() end)
+    self._mini_close = miniButton("✕", 16, function() self:onClose() end)
+
+    if self.on_skip_back and self:_isBarButtonVisible("skip_back") then
+        self._mini_skip_back = miniButton(self:_skipBackLabel(true), 11, function() self:onSkipBack() end, skip_btn_w)
+    end
+    if self.on_skip_forward and self:_isBarButtonVisible("skip_forward") then
+        self._mini_skip_forward = miniButton(self:_skipForwardLabel(true), 11, function() self:onSkipForward() end, skip_btn_w)
+    end
+    if self.on_refocus and self:_isBarButtonVisible("refocus") then
+        self._mini_refocus = miniButton("○", 18, function() self:onRefocus() end)
+    end
+    if self.on_chapter_list and self:_isBarButtonVisible("chapters") then
+        self._mini_chapters = miniButton("☰", 16, function() self:onChapterList() end)
+    end
+    if self.tts_mode then
+        if self:_isBarButtonVisible("speed") then
+            self._mini_speed = miniButton(self:_speedText(), 11, function() self:onSpeed() end)
+        end
+        if self:_isBarButtonVisible("settings") then
+            self._mini_settings = miniButton("⚙", 16, function() self:onTtsSettings() end)
+        end
+    elseif self.on_sync_nudge then
+        if self:_isBarButtonVisible("sync_minus") then
+            self._mini_sync_minus = miniButton("−", 16, function() self:_nudgeSync(-100) end)
+        end
+        if self:_isBarButtonVisible("sync_plus") then
+            self._mini_sync_plus = miniButton("+", 16, function() self:_nudgeSync(100) end)
+        end
+    end
+    if not self.tts_mode and self.on_volume then
+        if self:_isBarButtonVisible("vol_down") then
+            self._mini_vol_minus = miniButton("♪−", 13, function() self:_applyVolume(-10) end)
+        end
+        if self:_isBarButtonVisible("vol_up") then
+            self._mini_vol_plus = miniButton("♪+", 13, function() self:_applyVolume(10) end)
+        end
+    end
+
+    local by_id = {
+        skip_back = self._mini_skip_back,
+        play = self._mini_play_pause,
+        skip_forward = self._mini_skip_forward,
+        chapters = self._mini_chapters,
+        vol_down = self._mini_vol_minus,
+        vol_up = self._mini_vol_plus,
+        sync_minus = self._mini_sync_minus,
+        sync_plus = self._mini_sync_plus,
+        speed = self._mini_speed,
+        settings = self._mini_settings,
+        refocus = self._mini_refocus,
+    }
+    local left_buttons, right_buttons = self:_orderBar(by_id)
+
+    local function width_of(w) return w and w:getSize().w or 0 end
+    local used = spacing * (#left_buttons + #right_buttons + 3) + width_of(self._mini_close)
+    for _i, b in ipairs(left_buttons) do used = used + width_of(b) end
+    for _i, b in ipairs(right_buttons) do used = used + width_of(b) end
+    local center_max_width = math.max(0, self.width - used - Size.border.thin * 2)
+    self._mini_center_w = center_max_width
+
+    local row_items = { align = "center", HorizontalSpan:new{ width = spacing } }
+    local function add(w)
+        table.insert(row_items, w)
+        table.insert(row_items, HorizontalSpan:new{ width = spacing })
+    end
+    for _i, b in ipairs(left_buttons) do add(b) end
+
+    if show_title then
+        self._mini_title = TextWidget:new{
+            text = self:_miniTitleText(),
+            face = Font:getFace("cfont", 13),
+            max_width = center_max_width,
+            truncate_left = false,
+        }
+        local mini_center
+        if self.tts_mode then
+            self._mini_time = nil
+            mini_center = VerticalGroup:new{
+                align = "center",
+                self._mini_title,
+            }
+        else
+            self._mini_time = TextWidget:new{
+                text = self.current_time_str or "",
+                face = Font:getFace("cfont", 11),
+                max_width = center_max_width,
+            }
+            mini_center = VerticalGroup:new{
+                align = "center",
+                self._mini_title,
+                self._mini_time,
+            }
+        end
+        self._mini_center_box = CenterContainer:new{
+            dimen = Geom:new{ w = center_max_width, h = self._mini_height },
+            self:_keepMiniCenter(mini_center),
+        }
+        add(self._mini_center_box)
+    elseif center_max_width > 0 then
+        table.insert(row_items, HorizontalSpan:new{ width = center_max_width })
+    end
+
+    for _i, b in ipairs(right_buttons) do add(b) end
+    add(self._mini_close)
+    local mini_row = HorizontalGroup:new(row_items)
+
+    self._mini_bar = FrameContainer:new{
+        width = self.width,
+        height = self._mini_height,
+        background = self:_getThemeBackground(),
+        bordersize = Size.border.thin,
+        padding = 0,
+        CenterContainer:new{
+            dimen = Geom:new{ w = self.width, h = self._mini_height - Size.border.thin * 2 },
+            mini_row,
+        },
+    }
+end
+
 function AudiobookPlayer:_buildLargeMiniBar()
+    self:_clearMiniButtonRefs()
     self._mini_height = Screen:scaleBySize(64)
     local rule_h = Size.line.thick
     local inner_h = self._mini_height - rule_h
     local gap = Size.padding.large
     self._mini_hit_slop = math.floor(gap / 2)
+    local show_title = self:_isBarButtonVisible("title")
 
     -- Count the buttons this bar will carry so they can shrink together on
     -- narrow screens instead of squeezing the title to nothing.
-    local n_buttons = 1 -- close
-    if self.on_refocus then n_buttons = n_buttons + 1 end
-    if self.on_chapter_list then n_buttons = n_buttons + 1 end
-    if self.tts_mode or self.on_sync_nudge then n_buttons = n_buttons + 2 end
-    if not self.tts_mode and self.on_volume then n_buttons = n_buttons + 2 end
+    local n_buttons = 1 -- close (play is counted separately via play_ratio)
+    if self.on_skip_back and self:_isBarButtonVisible("skip_back") then n_buttons = n_buttons + 1 end
+    if self.on_skip_forward and self:_isBarButtonVisible("skip_forward") then n_buttons = n_buttons + 1 end
+    if self.on_refocus and self:_isBarButtonVisible("refocus") then n_buttons = n_buttons + 1 end
+    if self.on_chapter_list and self:_isBarButtonVisible("chapters") then n_buttons = n_buttons + 1 end
+    if self.tts_mode then
+        if self:_isBarButtonVisible("speed") then n_buttons = n_buttons + 1 end
+        if self:_isBarButtonVisible("settings") then n_buttons = n_buttons + 1 end
+    elseif self.on_sync_nudge then
+        if self:_isBarButtonVisible("sync_minus") then n_buttons = n_buttons + 1 end
+        if self:_isBarButtonVisible("sync_plus") then n_buttons = n_buttons + 1 end
+    end
+    if not self.tts_mode and self.on_volume then
+        if self:_isBarButtonVisible("vol_down") then n_buttons = n_buttons + 1 end
+        if self:_isBarButtonVisible("vol_up") then n_buttons = n_buttons + 1 end
+    end
     local play_ratio = 1.5
-    local n_gaps = n_buttons + 4 -- between items, around the title and separator
+    local n_gaps = n_buttons + (show_title and 4 or 3) -- between items, around the title and separator
     -- Keep the title readable: sizing the buttons from 84% of the width left
     -- only about 175 px for it on a 1072-px screen, so long chapter names
     -- truncated hard. Reserve a minimum title width first and size the
     -- buttons from what remains.
-    local min_title_w = math.max(Screen:scaleBySize(150), math.floor(self.width * 0.26))
+    local min_title_w = show_title and math.max(Screen:scaleBySize(150), math.floor(self.width * 0.26)) or 0
     local budget = self.width - min_title_w - Size.line.medium - gap * n_gaps
     local mini_btn_size = math.max(Screen:scaleBySize(28), math.min(
         inner_h - Screen:scaleBySize(8),
         math.floor(budget / (n_buttons + play_ratio))))
     local play_w = math.floor(mini_btn_size * play_ratio)
 
-    local function miniButton(text, font_size, callback)
+    local function miniButton(text, font_size, callback, w)
         return Button:new{
             text = text,
-            width = mini_btn_size,
+            width = w or mini_btn_size,
             height = mini_btn_size,
             text_font_size = font_size,
             callback = callback,
@@ -1884,116 +1905,83 @@ function AudiobookPlayer:_buildLargeMiniBar()
 
     self._mini_close = miniButton("✕", 20, function() self:onClose() end)
 
-    if self.on_refocus then
+    if self.on_skip_back and self:_isBarButtonVisible("skip_back") then
+        local w = math.max(mini_btn_size, Screen:scaleBySize(44))
+        self._mini_skip_back = miniButton(self:_skipBackLabel(true), 14, function() self:onSkipBack() end, w)
+    end
+    if self.on_skip_forward and self:_isBarButtonVisible("skip_forward") then
+        local w = math.max(mini_btn_size, Screen:scaleBySize(44))
+        self._mini_skip_forward = miniButton(self:_skipForwardLabel(true), 14, function() self:onSkipForward() end, w)
+    end
+
+    if self.on_refocus and self:_isBarButtonVisible("refocus") then
         self._mini_refocus = miniButton("○", 22, function() self:onRefocus() end)
     end
 
     -- Chapter list on the mini bar (overlay): avoids expanding the fullscreen
     -- player just to tap ☰, which was crashing on Boox.
-    if self.on_chapter_list then
+    if self.on_chapter_list and self:_isBarButtonVisible("chapters") then
         self._mini_chapters = miniButton("☰", 22, function() self:onChapterList() end)
     end
 
     -- Read-along: sync-offset nudges.  TTS: speed and the settings gear.
-    local right_buttons = {}
     if self.tts_mode then
-        self._mini_speed = miniButton(self:_speedText(), 15, function() self:onSpeed() end)
-        self._mini_settings = miniButton("⚙", 22, function() self:onTtsSettings() end)
-        right_buttons = { self._mini_speed, self._mini_settings }
+        if self:_isBarButtonVisible("speed") then
+            self._mini_speed = miniButton(self:_speedText(), 15, function() self:onSpeed() end)
+        end
+        if self:_isBarButtonVisible("settings") then
+            self._mini_settings = miniButton("⚙", 22, function() self:onTtsSettings() end)
+        end
     elseif self.on_sync_nudge then
-        self._mini_sync_minus = miniButton("−", 22, function() self:_nudgeSync(-100) end)
-        self._mini_sync_plus = miniButton("+", 22, function() self:_nudgeSync(100) end)
-        right_buttons = { self._mini_sync_minus, self._mini_sync_plus }
-    end
-    if self._mini_refocus then
-        table.insert(right_buttons, self._mini_refocus)
+        if self:_isBarButtonVisible("sync_minus") then
+            self._mini_sync_minus = miniButton("−", 22, function() self:_nudgeSync(-100) end)
+        end
+        if self:_isBarButtonVisible("sync_plus") then
+            self._mini_sync_plus = miniButton("+", 22, function() self:_nudgeSync(100) end)
+        end
     end
 
     -- Volume nudge buttons (♪− / ♪+).  These belong to audiobook and music
     -- playback; TTS reaches volume from its settings gear instead, so its
     -- mini bar stays uncluttered.
-    local left_buttons = { self._mini_play_pause }
-    if self._mini_chapters then
-        table.insert(left_buttons, self._mini_chapters)
-    end
     if not self.tts_mode and self.on_volume then
-        self._mini_vol_minus = miniButton("♪−", 17, function() self:_applyVolume(-10) end)
-        self._mini_vol_plus = miniButton("♪+", 17, function() self:_applyVolume(10) end)
-        table.insert(left_buttons, self._mini_vol_minus)
-        table.insert(left_buttons, self._mini_vol_plus)
+        if self:_isBarButtonVisible("vol_down") then
+            self._mini_vol_minus = miniButton("♪−", 17, function() self:_applyVolume(-10) end)
+        end
+        if self:_isBarButtonVisible("vol_up") then
+            self._mini_vol_plus = miniButton("♪+", 17, function() self:_applyVolume(10) end)
+        end
     end
 
     -- The saved order (General settings > Arrange the bar's buttons): which
     -- side of the title each button sits on, and in what order. Only the
-    -- buttons this bar carries take part.
-    do
-        local by_id = {
-            play = self._mini_play_pause,
-            chapters = self._mini_chapters,
-            vol_down = self._mini_vol_minus,
-            vol_up = self._mini_vol_plus,
-            sync_minus = self._mini_sync_minus,
-            sync_plus = self._mini_sync_plus,
-            speed = self._mini_speed,
-            settings = self._mini_settings,
-            refocus = self._mini_refocus,
-        }
-        local shown = {}
-        for _i, b in ipairs(left_buttons) do shown[b] = true end
-        for _i, b in ipairs(right_buttons) do shown[b] = true end
-        for id, w in pairs(by_id) do
-            if not shown[w] then by_id[id] = nil end
-        end
-        left_buttons, right_buttons = self:_orderBar(by_id)
-    end
+    -- buttons this bar carries (and that are not hidden) take part.
+    local by_id = {
+        skip_back = self._mini_skip_back,
+        play = self._mini_play_pause,
+        skip_forward = self._mini_skip_forward,
+        chapters = self._mini_chapters,
+        vol_down = self._mini_vol_minus,
+        vol_up = self._mini_vol_plus,
+        sync_minus = self._mini_sync_minus,
+        sync_plus = self._mini_sync_plus,
+        speed = self._mini_speed,
+        settings = self._mini_settings,
+        refocus = self._mini_refocus,
+    }
+    local left_buttons, right_buttons = self:_orderBar(by_id)
 
     -- Whatever width the buttons leave goes to the centered title stack.
     -- Measured from the buttons as built, so it stays right whatever they
     -- carry.
     local function width_of(w) return w and w:getSize().w or 0 end
-    local used = gap * n_gaps + Size.line.medium + width_of(self._mini_close)
+    local used = gap * (#left_buttons + #right_buttons + (show_title and 4 or 3))
+        + Size.line.medium + width_of(self._mini_close)
     for _i, b in ipairs(left_buttons) do used = used + width_of(b) end
     for _i, b in ipairs(right_buttons) do used = used + width_of(b) end
     local center_max_width = math.max(0, self.width - used)
     -- Later text on the bar (clock, chapter changes) is fitted to this.
     self._mini_center_w = center_max_width
-
-    -- Create the centered title stack now that side buttons have reserved
-    -- their full width, so the text cannot overlap the volume/sync buttons.
-    -- TTS carries no time on the bar: read-along has no meaningful clock
-    -- (there is no audio timeline, only sentences), so the line is dropped.
-    -- Title and clock are sized to fit instead of being cut off.
-    local title_text = self:_miniTitleText()
-    self._mini_title_built_text = title_text
-    self._mini_title_fit_text = title_text
-    self._mini_time_fit_key = nil
-    self._mini_title = self:_fittedMiniTitle(title_text, center_max_width)
-    local mini_center
-    if self.tts_mode then
-        self._mini_time = nil
-        mini_center = VerticalGroup:new{
-            align = "center",
-            self._mini_title,
-        }
-    else
-        -- Sized for the clock's shape ("88:88 / 88:88", with hours when the
-        -- current text has them), so ticking never needs a bigger font box.
-        local shape = self.current_time_str and self.current_time_str ~= ""
-            and (self.current_time_str:gsub("%d", "8")) or ""
-        if #shape < #"88:88 / 88:88" then shape = "88:88 / 88:88" end
-        self._mini_time = TextWidget:new{
-            text = self.current_time_str or "",
-            face = Font:getFace("cfont", (fitSize(shape, MINI_TIME_SIZES, center_max_width))),
-            max_width = center_max_width,
-        }
-        self._mini_time_fit_key = #(self.current_time_str or "")
-        mini_center = VerticalGroup:new{
-            align = "center",
-            self._mini_title,
-            VerticalSpan:new{ width = Size.span.vertical_default },
-            self._mini_time,
-        }
-    end
 
     local row_items = { align = "center", HorizontalSpan:new{ width = gap } }
     local function add(w)
@@ -2001,13 +1989,55 @@ function AudiobookPlayer:_buildLargeMiniBar()
         table.insert(row_items, HorizontalSpan:new{ width = gap })
     end
     for _i, b in ipairs(left_buttons) do add(b) end
-    -- Kept so the clock's repaint covers the whole centre width (see
-    -- _miniTimeDirtyRegion).
-    self._mini_center_box = CenterContainer:new{
-        dimen = Geom:new{ w = center_max_width, h = inner_h },
-        self:_keepMiniCenter(mini_center),
-    }
-    add(self._mini_center_box)
+
+    if show_title then
+        -- Create the centered title stack now that side buttons have reserved
+        -- their full width, so the text cannot overlap the volume/sync buttons.
+        -- TTS carries no time on the bar: read-along has no meaningful clock
+        -- (there is no audio timeline, only sentences), so the line is dropped.
+        -- Title and clock are sized to fit instead of being cut off.
+        local title_text = self:_miniTitleText()
+        self._mini_title_built_text = title_text
+        self._mini_title_fit_text = title_text
+        self._mini_time_fit_key = nil
+        self._mini_title = self:_fittedMiniTitle(title_text, center_max_width)
+        local mini_center
+        if self.tts_mode then
+            self._mini_time = nil
+            mini_center = VerticalGroup:new{
+                align = "center",
+                self._mini_title,
+            }
+        else
+            -- Sized for the clock's shape ("88:88 / 88:88", with hours when the
+            -- current text has them), so ticking never needs a bigger font box.
+            local shape = self.current_time_str and self.current_time_str ~= ""
+                and (self.current_time_str:gsub("%d", "8")) or ""
+            if #shape < #"88:88 / 88:88" then shape = "88:88 / 88:88" end
+            self._mini_time = TextWidget:new{
+                text = self.current_time_str or "",
+                face = Font:getFace("cfont", (fitSize(shape, MINI_TIME_SIZES, center_max_width))),
+                max_width = center_max_width,
+            }
+            self._mini_time_fit_key = #(self.current_time_str or "")
+            mini_center = VerticalGroup:new{
+                align = "center",
+                self._mini_title,
+                VerticalSpan:new{ width = Size.span.vertical_default },
+                self._mini_time,
+            }
+        end
+        -- Kept so the clock's repaint covers the whole centre width (see
+        -- _miniTimeDirtyRegion).
+        self._mini_center_box = CenterContainer:new{
+            dimen = Geom:new{ w = center_max_width, h = inner_h },
+            self:_keepMiniCenter(mini_center),
+        }
+        add(self._mini_center_box)
+    elseif center_max_width > 0 then
+        table.insert(row_items, HorizontalSpan:new{ width = center_max_width })
+    end
+
     for _i, b in ipairs(right_buttons) do add(b) end
     -- A short divider keeps ✕ apart from the buttons used while listening.
     add(LineWidget:new{
@@ -2607,8 +2637,13 @@ function AudiobookPlayer:handleEvent(event)
                 -- gesture for the book underneath.
                 local is_double = ges.ges == "double_tap"
                 if on_bar and is_double then
-                    for _i, b in ipairs{ self._mini_sync_minus, self._mini_sync_plus } do
-                        if self:_isTapOnMiniButton(ges.pos, b) then
+                    local dbl_btns = {
+                        self._mini_sync_minus, self._mini_sync_plus,
+                        self._mini_skip_back, self._mini_skip_forward,
+                    }
+                    for i = 1, 4 do
+                        local b = dbl_btns[i]
+                        if b and self:_isTapOnMiniButton(ges.pos, b) then
                             b.callback()
                             b.callback()
                             return true
@@ -2619,6 +2654,17 @@ function AudiobookPlayer:handleEvent(event)
                     -- Tap on play/pause button?
                     if self:_isTapOnMiniButton(ges.pos, self._mini_play_pause) then
                         self:onPlayPause()
+                        return true
+                    end
+                    -- Tap on rewind / forward buttons?
+                    if self._mini_skip_back
+                        and self:_isTapOnMiniButton(ges.pos, self._mini_skip_back) then
+                        self:onSkipBack()
+                        return true
+                    end
+                    if self._mini_skip_forward
+                        and self:_isTapOnMiniButton(ges.pos, self._mini_skip_forward) then
+                        self:onSkipForward()
                         return true
                     end
                     -- Tap on chapter list (mini ☰)?

@@ -1347,6 +1347,10 @@ function MediaSync:pause(auto)
         end
     end
     self.state = self.STATE.PAUSED
+    if not auto then
+        self._user_paused = true
+        self._auto_paused_by_overlay = false
+    end
     if self.media_engine then
         pcall(function() self.media_engine:pause() end)
         if is_android then
@@ -1386,9 +1390,41 @@ function MediaSync:clearSentenceHighlight()
     end
 end
 
+function MediaSync:getAutoRewindSeconds()
+    local p = self.plugin
+    local v = p and p.getSetting and tonumber(p:getSetting("auto_rewind_on_resume", 0)) or 0
+    return math.max(0, v)
+end
+
+function MediaSync:getSkipBackSeconds()
+    local p = self.plugin
+    local v = p and p.getSetting and tonumber(p:getSetting("skip_back_seconds", 30)) or 30
+    return math.max(1, math.floor(v))
+end
+
+function MediaSync:getSkipForwardSeconds()
+    local p = self.plugin
+    local v = p and p.getSetting and tonumber(p:getSetting("skip_forward_seconds", 30)) or 30
+    return math.max(1, math.floor(v))
+end
+
+function MediaSync:isReadAlongSentenceSkip()
+    local has_sentences = self.overlay_mode or (self.timing_data and #self.timing_data > 0)
+    if not has_sentences then return false end
+    local p = self.plugin
+    return p and p.getSetting and p:getSetting("readalong_skip_mode", "time") == "sentence" or false
+end
+
 function MediaSync:resume(auto)
     if self.state ~= self.STATE.PAUSED then return end
-    -- Resume exactly on the SMIL timeline pause mark before starting audio.
+    if auto and self._user_paused then
+        logger.dbg("MediaSync: skipping auto-resume — user paused")
+        return
+    end
+    self._user_paused = false
+    self._auto_paused_by_overlay = false
+    -- Resume on the SMIL timeline pause mark (optionally rewound by the
+    -- configured auto-rewind-on-resume amount) before starting audio.
     -- The _seek_offset/_paused_position writes are Android only for the same
     -- reason as in pause(): non-Android backends derive position from
     -- elapsed play time plus an unchanged _seek_offset.
@@ -1397,19 +1433,50 @@ function MediaSync:resume(auto)
     local resume_pos = 0
     if self.media_engine then
         resume_pos = self.media_engine._paused_position
-            or self.media_engine._seek_offset
-            or 0
-        if is_android and resume_pos and resume_pos > 0 then
-            self.media_engine._seek_offset = resume_pos
-            self.media_engine._paused_position = resume_pos
+        if resume_pos == nil then
+            pcall(function() resume_pos = self.media_engine:getPosition() end)
+        end
+        resume_pos = resume_pos or self.media_engine._seek_offset or 0
+        if resume_pos < 0 then resume_pos = 0 end
+    end
+
+    local rewind = self:getAutoRewindSeconds()
+    if rewind > 0 and self.media_engine then
+        if self.overlay_mode and resume_pos < rewind then
+            local ch_pos, ch_dur = self:_overlayChapterProgress(resume_pos)
+            if ch_pos and ch_dur and ch_dur > 0 and ch_pos > 0 then
+                -- Rewind crosses back into an earlier audio part of the chapter.
+                self.state = self.STATE.PLAYING
+                if self:_skipOverlayBy(-rewind) then
+                    self:_publishPlayState(true)
+                    pcall(function() self:_refreshPlaybackTimeUi() end)
+                    self:_startSyncLoop(self._chain_generation)
+                    self:_startPositionPoller(self._chain_generation)
+                    logger.warn("MediaSync: resumed with cross-part auto-rewind", rewind, "s")
+                    return
+                end
+                self.state = self.STATE.PAUSED
+            end
+        end
+        local target = math.max(0, resume_pos - rewind)
+        if target < resume_pos then
+            pcall(function() self.media_engine:seek(target, "absolute") end)
+            resume_pos = target
+            logger.warn("MediaSync: auto-rewind on resume by", rewind, "s ->", resume_pos)
         end
     end
+
+    if self.media_engine and is_android and resume_pos and resume_pos >= 0 then
+        self.media_engine._seek_offset = resume_pos
+        self.media_engine._paused_position = resume_pos
+    end
+
     self.state = self.STATE.PLAYING
     if self.media_engine then
         pcall(function() self.media_engine:resume() end)
         pcall(function()
             local p2 = self.media_engine:getPosition()
-            if p2 and p2 > 0 then resume_pos = p2 end
+            if p2 and p2 >= 0 and rewind == 0 then resume_pos = p2 end
         end)
     end
     -- Snap highlight to the SMIL sentence for this audio time before the loop.
@@ -1534,19 +1601,60 @@ function MediaSync:seekToChapter(index)
     self:seekToTime(ch.start_time)
 end
 
+function MediaSync:_resolveCurrentSentenceIdx()
+    local data = self.timing_data
+    if not data or #data == 0 then return nil end
+    local idx = self._current_sentence_idx
+    if idx and idx >= 1 and idx <= #data then
+        return idx
+    end
+    local pos = self.media_engine and self.media_engine:getPosition() or 0
+    return self:_findSentenceAtTime(pos) or 1
+end
+
+function MediaSync:_jumpToOverlayPartSentence(part_idx, pick_last)
+    if not (self.overlay_mode and self.playlist_files and self.playlist_files[part_idx]) then
+        return false
+    end
+    local part_path = self.playlist_files[part_idx].path
+    if not part_path then return false end
+    local by_file = self.plugin and self.plugin._smil_by_file
+    local slot = by_file and by_file[part_path]
+    local timing = slot and slot.timing
+    local target_t = 0
+    if timing and #timing > 0 then
+        local entry = pick_last and timing[#timing] or timing[1]
+        target_t = (entry and entry.start_time) or 0
+    end
+    self:_seekToOverlayFileTime(part_path, target_t)
+    return true
+end
+
 function MediaSync:nextSentence()
-    if not self.timing_data then return end
-    local idx = self._current_sentence_idx + 1
-    if idx > #self.timing_data then
-        -- At end; seek to last sentence start or just seek forward 5s
-        self.media_engine:seek(5, "relative")
+    if not self.timing_data or #self.timing_data == 0 then
+        self:skipForward(self:getSkipForwardSeconds())
         return
     end
-    self:seekToTime(self.timing_data[idx].start_time)
+    local cur = self:_resolveCurrentSentenceIdx() or 0
+    local idx = cur + 1
+    if idx > #self.timing_data then
+        local cur_part = self.current_playlist_idx or 1
+        if self:_jumpToOverlayPartSentence(cur_part + 1, false) then
+            return
+        end
+        -- At end; seek forward 5s
+        if self.media_engine then
+            self.media_engine:seek(5, "relative")
+        end
+        return
+    end
+    local target_t = self.timing_data[idx].start_time
+    self:seekToTime(target_t)
+    pcall(function() self:_updateHighlightAtTime(target_t) end)
 end
 
 function MediaSync:skipBack(seconds)
-    seconds = seconds or 30
+    seconds = seconds or self:getSkipBackSeconds()
     if self.overlay_mode and self:_skipOverlayBy(-(seconds)) then
         return
     end
@@ -1555,7 +1663,7 @@ function MediaSync:skipBack(seconds)
 end
 
 function MediaSync:skipForward(seconds)
-    seconds = seconds or 30
+    seconds = seconds or self:getSkipForwardSeconds()
     if self.overlay_mode and self:_skipOverlayBy(seconds) then
         return
     end
@@ -1574,10 +1682,22 @@ function MediaSync:_skipOverlayBy(delta_s)
 end
 
 function MediaSync:prevSentence()
-    if not self.timing_data then return end
-    local idx = self._current_sentence_idx - 1
-    if idx < 1 then idx = 1 end
-    self:seekToTime(self.timing_data[idx].start_time)
+    if not self.timing_data or #self.timing_data == 0 then
+        self:skipBack(self:getSkipBackSeconds())
+        return
+    end
+    local cur = self:_resolveCurrentSentenceIdx() or 1
+    local idx = cur - 1
+    if idx < 1 then
+        local cur_part = self.current_playlist_idx or 1
+        if cur_part > 1 and self:_jumpToOverlayPartSentence(cur_part - 1, true) then
+            return
+        end
+        idx = 1
+    end
+    local target_t = self.timing_data[idx].start_time
+    self:seekToTime(target_t)
+    pcall(function() self:_updateHighlightAtTime(target_t) end)
 end
 
 --- Resolve the current Storyteller SMIL content-document chapter (not ~4 min audio part).
@@ -1912,7 +2032,45 @@ function MediaSync:_startSyncLoop(gen)
         self._sync_timer = nil
     end
     local function tick()
-        if self._chain_generation ~= gen or self.state ~= self.STATE.PLAYING then
+        if self._chain_generation ~= gen or self.state == self.STATE.STOPPED then
+            return
+        end
+
+        -- Auto-pause when a KOReader menu or popup (such as the built-in
+        -- dictionary) opens over the reader, mirroring SyncController's
+        -- pause_on_menu behavior for EPUB 3 read-along / minimized playback.
+        local check_overlay = self.overlay_mode
+            or (self.playback_bar and self.playback_bar._minimized)
+        if check_overlay and self.playback_bar and self.playback_bar._isOverlayActive then
+            local pause_on_menu = not self.plugin
+                or self.plugin.getSetting == nil
+                or self.plugin:getSetting("pause_on_menu", true)
+            local overlay_active = self.playback_bar:_isOverlayActive()
+                and not self.playback_bar._speed_dialog
+            if overlay_active then
+                if pause_on_menu then
+                    if self.state == self.STATE.PLAYING and not self._auto_paused_by_overlay then
+                        self._auto_paused_by_overlay = true
+                        logger.warn("MediaSync: auto-pause, overlay widget on stack")
+                        self:pause(true)
+                    end
+                    if self._auto_paused_by_overlay then
+                        self._sync_timer = UIManager:scheduleIn(0.3, tick)
+                        return
+                    end
+                elseif self._auto_paused_by_overlay then
+                    self._auto_paused_by_overlay = false
+                    self:resume(true)
+                    return
+                end
+            elseif self._auto_paused_by_overlay then
+                self._auto_paused_by_overlay = false
+                self:resume(true)
+                return
+            end
+        end
+
+        if self.state ~= self.STATE.PLAYING then
             return
         end
 
@@ -2760,6 +2918,8 @@ function MediaSync:showPlaybackBar()
         cover_image_path = self.cover_path,
         -- Read-along (EPUB overlay) mode: start minimized so the book page
         -- stays visible; highlighting and page-follow are the primary UI.
+        overlay_mode = self.overlay_mode and true or false,
+        has_sentences = (self.overlay_mode or (self.timing_data and #self.timing_data > 0)) and true or false,
         start_minimized = self.overlay_mode or nil,
         large_mini_bar = self.plugin and self.plugin.getSetting
             and self.plugin:getSetting("large_mini_bar", false) or nil,
@@ -2795,8 +2955,11 @@ function MediaSync:showPlaybackBar()
                 local restart_pos = self.media_engine._paused_position
                     or self.media_engine._seek_offset
                     or 0
+                local rewind = self:getAutoRewindSeconds()
                 if restart_pos and restart_pos > 0 then
+                    restart_pos = math.max(0, restart_pos - rewind)
                     self.media_engine._seek_offset = restart_pos
+                    self.media_engine._paused_position = restart_pos
                 end
                 logger.warn("MediaSync: play from STOPPED — restarting at",
                     self.media_engine._seek_offset or 0)
@@ -2820,10 +2983,18 @@ function MediaSync:showPlaybackBar()
             end
         end,
         on_skip_back = function()
-            self:skipBack(30)
+            if self:isReadAlongSentenceSkip() then
+                self:prevSentence()
+            else
+                self:skipBack(self:getSkipBackSeconds())
+            end
         end,
         on_skip_forward = function()
-            self:skipForward(30)
+            if self:isReadAlongSentenceSkip() then
+                self:nextSentence()
+            else
+                self:skipForward(self:getSkipForwardSeconds())
+            end
         end,
         on_prev_chapter = function()
             self:prevChapter()
