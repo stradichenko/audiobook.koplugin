@@ -3337,7 +3337,8 @@ function MediaEngine:resume()
         os.execute("lipc-set-prop com.lab126.playermgr Play '' 2>/dev/null")
     elseif self.backend == self.BACKENDS.GST_PLAY
         or self.backend == self.BACKENDS.GST_PIPELINE
-        or self.backend == self.BACKENDS.KINDLE_GST_PLAY then
+        or self.backend == self.BACKENDS.KINDLE_GST_PLAY
+        or self.backend == self.BACKENDS.FFMPEG_PIPE then
         -- After a paused seek the process was killed; restart it.
         if self.audio_pid and ffi.C.kill then
             ffi.C.kill(-self.audio_pid, 18) -- SIGCONT group
