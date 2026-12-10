@@ -4695,9 +4695,15 @@ function Audiobook:_audiobookMiniBarPixelHeight()
     local bar = sc and sc.playback_bar
     local bar_h = bar and tonumber(bar._mini_height)
     if bar_h and bar_h > 0 then return bar_h end
-    local screen = Device and Device.screen
-    if screen then return screen:scaleBySize(44) end
-    return 44
+    local base_h = self:getSetting("large_mini_bar", false) and 64 or 44
+    local dev = Device
+    if not dev then
+        local ok, mod = pcall(require, "device")
+        if ok then dev = mod end
+    end
+    local screen = dev and dev.screen
+    if screen then return screen:scaleBySize(base_h) end
+    return base_h
 end
 
 function Audiobook:_audiobookChromeExtraUnscaled()
@@ -4709,29 +4715,52 @@ function Audiobook:_audiobookChromeExtraUnscaled()
 end
 
 function Audiobook:_defaultOverlayBottomUnscaled()
-    local extra = 44
+    local base_h = self:getSetting("large_mini_bar", false) and 64 or 44
+    local extra = base_h
     local ms = self.media_sync
     if ms and ms._overlayBarExtraUnscaled then
         extra = ms:_overlayBarExtraUnscaled(self:_audiobookMiniBarPixelHeight())
     else
-        local screen = Device and Device.screen
+        local dev = Device
+        if not dev then
+            local ok, mod = pcall(require, "device")
+            if ok then dev = mod end
+        end
+        local screen = dev and dev.screen
         if screen then
-            local bar_h = screen:scaleBySize(44)
+            local bar_h = self:_audiobookMiniBarPixelHeight()
             if screen.unscaleBySize then
                 extra = screen:unscaleBySize(bar_h)
+            elseif screen.scaleBySize then
+                local probe = screen:scaleBySize(1000)
+                if probe and probe > 0 then
+                    extra = math.max(1, math.ceil(bar_h * 1000 / probe))
+                    local steps = 0
+                    while extra > 1 and steps < 4 and screen:scaleBySize(extra - 1) >= bar_h do
+                        extra = extra - 1
+                        steps = steps + 1
+                    end
+                    steps = 0
+                    while steps < 4 and screen:scaleBySize(extra) < bar_h do
+                        extra = extra + 1
+                        steps = steps + 1
+                    end
+                end
             end
         end
     end
     return extra + 2
 end
 
---- One bottom inset shared by TTS and Storyteller. Prefer the value already
---- written into the book sidecar so switching modes cannot change layout.
+--- One bottom inset shared by TTS and Storyteller. Always at least the
+--- current bar's unscaled inset so a stale smaller sidecar value (e.g. from
+--- an earlier DPI calculation or switching to large_mini_bar) is upgraded.
 function Audiobook:_audiobookChromeInsetUnscaled()
+    local min_needed = self:_defaultOverlayBottomUnscaled()
     local ds = self.ui and self.ui.doc_settings
     local saved = ds and tonumber(ds:readSetting("audiobook_overlay_bottom"))
-    if saved and saved > 0 then return saved end
-    return self:_defaultOverlayBottomUnscaled()
+    if saved and saved >= min_needed then return saved end
+    return min_needed
 end
 
 function Audiobook:_currentUnscaledBottomMargin()
@@ -4757,7 +4786,7 @@ function Audiobook:_ensureAudiobookChromeMargins()
     if not needed or needed <= 0 then return false end
     local current = tonumber(self:_currentUnscaledBottomMargin()) or 0
     local already = self._audiobook_chrome_margins_applied
-        or math.abs(current - needed) <= 1
+        or current >= (needed - 1)
 
     local ds = self.ui.doc_settings
     local locked = ds and ds:readSetting("audiobook_overlay_margin_locked")
@@ -4907,23 +4936,33 @@ end
 function Audiobook:onDocSettingsLoad(config, document)
     if not config then return end
     if not self:_docWantsLockedOverlayMargins(config, document) then return end
-    local needed = tonumber(config:readSetting("audiobook_overlay_bottom"))
-        or self:_defaultOverlayBottomUnscaled()
-    if not needed or needed <= 0 then return end
+    local min_needed = self:_defaultOverlayBottomUnscaled()
+    if not min_needed or min_needed <= 0 then return end
+    local saved = tonumber(config:readSetting("audiobook_overlay_bottom"))
     local copt = tonumber(config:readSetting("copt_b_page_margin"))
+    -- Keep any user-chosen bottom margin larger than the bar inset, unless
+    -- copt was just the previous bar size's own saved inset (e.g. switching
+    -- back from large_mini_bar to classic).
+    local needed = min_needed
+    if copt and copt > min_needed then
+        if not (saved and math.abs(copt - saved) <= 1 and saved > min_needed) then
+            needed = copt
+        end
+    end
     if config:readSetting("audiobook_overlay_orig_bottom") == nil
         and copt ~= nil and math.abs(copt - needed) > 1 then
         config:saveSetting("audiobook_overlay_orig_bottom", copt)
     end
     config:saveSetting("copt_b_page_margin", needed)
-    config:saveSetting("audiobook_overlay_bottom", needed)
+    config:saveSetting("audiobook_overlay_bottom", min_needed)
     config:saveSetting("audiobook_overlay_margin_locked", true)
     local cfg = document and document.configurable
     if cfg then
         cfg.b_page_margin = needed
     end
     pcall(function() config:flush() end)
-    dlog("overlay-margin", "docsettings-copt", "needed", needed, "was", copt)
+    dlog("overlay-margin", "docsettings-copt", "needed", needed,
+        "inset", min_needed, "was", copt)
 end
 
 --- Pin the overlay mini-bar and restore the last sentence (highlighted,
