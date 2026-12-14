@@ -1105,8 +1105,29 @@ end
 
 function MediaSync:_unscalePx(px)
     px = tonumber(px) or 0
+    if px <= 0 then return 0 end
     if Screen.unscaleBySize then
         return Screen:unscaleBySize(px)
+    end
+    -- Invert Screen:scaleBySize() directly: KOReader scales by screen width
+    -- (min(w, h) / 600) rather than dpi / 167 unless a DPI override is set,
+    -- so dividing by dpi / 167 under-estimates bar height on high-DPI Android.
+    if Screen.scaleBySize then
+        local probe = Screen:scaleBySize(1000)
+        if probe and probe > 0 then
+            local u = math.max(1, math.ceil(px * 1000 / probe))
+            local steps = 0
+            while u > 1 and steps < 4 and Screen:scaleBySize(u - 1) >= px do
+                u = u - 1
+                steps = steps + 1
+            end
+            steps = 0
+            while steps < 4 and Screen:scaleBySize(u) < px do
+                u = u + 1
+                steps = steps + 1
+            end
+            return u
+        end
     end
     local dpi = Screen:getDPI() or 167
     return math.max(1, math.floor(px * 167 / dpi + 0.5))
@@ -1118,7 +1139,9 @@ function MediaSync:_miniBarPixelHeight()
     local bar = self.playback_bar
     local bar_h = bar and tonumber(bar._mini_height)
     if not bar_h or bar_h <= 0 then
-        bar_h = Screen:scaleBySize(44)
+        local large = self.plugin and self.plugin.getSetting
+            and self.plugin:getSetting("large_mini_bar", false)
+        bar_h = Screen:scaleBySize(large and 64 or 44)
     end
     return bar_h
 end
@@ -1179,15 +1202,21 @@ function MediaSync:_persistLockedOverlayMargin()
     local ui = self.plugin and self.plugin.ui
     local ds = ui and ui.doc_settings
     if not ds or not ds:readSetting("audiobook_overlay_margin_locked") then return end
-    local needed = ds:readSetting("audiobook_overlay_bottom")
+    local needed = tonumber(ds:readSetting("audiobook_overlay_bottom"))
     if needed == nil then
         local tp = ui.typeset
-        needed = tp and tp.unscaled_margins and tp.unscaled_margins[4]
+        needed = tp and tp.unscaled_margins and tonumber(tp.unscaled_margins[4])
     end
     if needed ~= nil then
-        self:_persistBottomMargin(needed, true)
-        dlog("overlay-margin", "close-persist", "bottom", needed,
-            "copt", ds:readSetting("copt_b_page_margin"))
+        local copt = tonumber(ds:readSetting("copt_b_page_margin"))
+        local bottom = (copt and copt > needed) and copt or needed
+        -- Keep audiobook_overlay_bottom as the bar's own inset so a larger
+        -- user-chosen copt_b_page_margin is preserved across reopens.
+        self:_persistBottomMargin(bottom, false)
+        ds:saveSetting("audiobook_overlay_bottom", needed)
+        pcall(function() ds:flush() end)
+        dlog("overlay-margin", "close-persist", "bottom", bottom,
+            "inset", needed, "copt", ds:readSetting("copt_b_page_margin"))
     end
 end
 
