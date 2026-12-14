@@ -1103,34 +1103,44 @@ function MediaSync:_miniBarAboveFooter()
     return not view.footer.reclaim_height
 end
 
-function MediaSync:_unscalePx(px)
+--- Invert Screen:scaleBySize(), the one place that knows how.
+-- KOReader scales by min(w, h) / 600 rather than dpi / 160 unless a DPI
+-- override is set, so the old dpi / 167 division under-estimated the bar on
+-- high-DPI Android and over-estimated it on 300 dpi e-ink. Screen:unscaleBySize
+-- only exists on newer builds, so older ones probe scaleBySize() and adjust.
+-- Shared with Audiobook so the two paths cannot drift apart.
+--- @param screen table|nil  defaults to this module's Screen
+function MediaSync.unscalePx(px, screen)
     px = tonumber(px) or 0
     if px <= 0 then return 0 end
-    if Screen.unscaleBySize then
-        return Screen:unscaleBySize(px)
+    screen = screen or Screen
+    if not screen then return px end
+    if screen.unscaleBySize then
+        return screen:unscaleBySize(px)
     end
-    -- Invert Screen:scaleBySize() directly: KOReader scales by screen width
-    -- (min(w, h) / 600) rather than dpi / 167 unless a DPI override is set,
-    -- so dividing by dpi / 167 under-estimates bar height on high-DPI Android.
-    if Screen.scaleBySize then
-        local probe = Screen:scaleBySize(1000)
+    if screen.scaleBySize then
+        local probe = screen:scaleBySize(1000)
         if probe and probe > 0 then
             local u = math.max(1, math.ceil(px * 1000 / probe))
             local steps = 0
-            while u > 1 and steps < 4 and Screen:scaleBySize(u - 1) >= px do
+            while u > 1 and steps < 4 and screen:scaleBySize(u - 1) >= px do
                 u = u - 1
                 steps = steps + 1
             end
             steps = 0
-            while steps < 4 and Screen:scaleBySize(u) < px do
+            while steps < 4 and screen:scaleBySize(u) < px do
                 u = u + 1
                 steps = steps + 1
             end
             return u
         end
     end
-    local dpi = Screen:getDPI() or 167
+    local dpi = screen.getDPI and screen:getDPI() or 167
     return math.max(1, math.floor(px * 167 / dpi + 0.5))
+end
+
+function MediaSync:_unscalePx(px)
+    return MediaSync.unscalePx(px, Screen)
 end
 
 function MediaSync:_miniBarPixelHeight()
@@ -1203,10 +1213,10 @@ function MediaSync:_persistLockedOverlayMargin()
     local ds = ui and ui.doc_settings
     if not ds or not ds:readSetting("audiobook_overlay_margin_locked") then return end
     local needed = tonumber(ds:readSetting("audiobook_overlay_bottom"))
-    if needed == nil then
-        local tp = ui.typeset
-        needed = tp and tp.unscaled_margins and tonumber(tp.unscaled_margins[4])
-    end
+    -- No recorded bar inset: leave the sidecar alone. The live margin can be
+    -- a user's own larger value, and storing it here would make the bar-inset
+    -- key mean something else on the next open (onDocSettingsLoad re-derives
+    -- both keys correctly, so nothing is lost by skipping).
     if needed ~= nil then
         local copt = tonumber(ds:readSetting("copt_b_page_margin"))
         local bottom = (copt and copt > needed) and copt or needed

@@ -1,11 +1,13 @@
 #!/usr/bin/env luajit
 -- Unit tests for Android/high-DPI mini-bar margin scaling & locked-margin preservation:
---   1. MediaSync:_unscalePx inverts Screen:scaleBySize rather than dividing by DPI/167
+--   1. MediaSync:_unscalePx inverts Screen:scaleBySize rather than dividing by DPI/167,
+--      and the direct (no-bar) path uses the same inverse
 --   2. MediaSync:_miniBarPixelHeight & Audiobook:_audiobookMiniBarPixelHeight respect large_mini_bar
 --   3. Audiobook:onDocSettingsLoad upgrades stale 32 -> 46 (classic) / 66 (large),
 --      preserves larger user-chosen bottom margins, and shrinks cleanly when switching
 --      from large bar back to classic bar
---   4. MediaSync:_persistLockedOverlayMargin preserves a larger user-chosen margin on close
+--   4. MediaSync:_persistLockedOverlayMargin preserves a larger user-chosen margin on close,
+--      and never invents a bar inset from the live margin
 --
 -- Run from the repo root: luajit dev/test_overlay_margins.lua
 
@@ -160,6 +162,44 @@ do
     p:onDocSettingsLoad(ds2, doc2)
     check("classic bar shrinks uncustomized 66 back to 46", ds2:readSetting("copt_b_page_margin") == 46, ds2:readSetting("copt_b_page_margin"))
     check("classic bar updates inset to 46", ds2:readSetting("audiobook_overlay_bottom") == 46, ds2:readSetting("audiobook_overlay_bottom"))
+end
+
+-- ── 3. The direct path (no bar mounted yet) uses the same inverse ────
+do
+    local p = makePlugin({ large_mini_bar = false })
+    -- No overlay method yet: _defaultOverlayBottomUnscaled takes the
+    -- direct path, which must agree with the media path's numbers.
+    p.media_sync._overlayBarExtraUnscaled = nil
+    local got = p:_defaultOverlayBottomUnscaled()
+    check("direct-path inset classic == 46", got == 46, got)
+    check("direct-path inverse matches the media path",
+        p:_unscalePx(android_screen:scaleBySize(44)) == 44,
+        p:_unscalePx(android_screen:scaleBySize(44)))
+
+    p._settings.large_mini_bar = true
+    local got_large = p:_defaultOverlayBottomUnscaled()
+    check("direct-path inset large == 66", got_large == 66, got_large)
+end
+
+-- ── 4. Close-persist never invents a bar inset from the live margin ──
+do
+    local p = makePlugin({ lock_koreader_page_margins = true, large_mini_bar = false })
+    local ds = makeDocSettings({
+        audiobook_overlay_margin_locked = true,
+        copt_b_page_margin = 55, -- user's own larger margin, no inset recorded
+    })
+    p.ui = {
+        doc_settings = ds,
+        typeset = { unscaled_margins = { 10, 10, 10, 55 } },
+        document = { file = "book3.epub", configurable = { b_page_margin = 55 } },
+    }
+    p.media_sync = setmetatable({ plugin = p }, { __index = MediaSync })
+    p.media_sync:_persistLockedOverlayMargin()
+    check("close-persist leaves the missing inset missing",
+        ds:readSetting("audiobook_overlay_bottom") == nil,
+        ds:readSetting("audiobook_overlay_bottom"))
+    check("close-persist keeps the user margin", ds:readSetting("copt_b_page_margin") == 55,
+        ds:readSetting("copt_b_page_margin"))
 end
 
 if failures > 0 then

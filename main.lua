@@ -4686,6 +4686,15 @@ function Audiobook:_shouldLockKoreaderMargins()
         and self:getSetting("keep_media_overlay_bar", false)
 end
 
+--- The shared scale inverse (MediaSync.unscalePx), or nil when no media
+--- sync is mounted. Called on the loaded instance, not require()d: the
+--- plugin loads its modules with dofile, so require() would be a second copy.
+function Audiobook:_unscalePx(px)
+    local ms = self.media_sync
+    if not (ms and ms.unscalePx) then return nil end
+    return ms.unscalePx(px, Device and Device.screen)
+end
+
 function Audiobook:_audiobookMiniBarPixelHeight()
     local ms = self.media_sync
     if ms and ms.playback_bar and ms._miniBarPixelHeight then
@@ -4721,33 +4730,9 @@ function Audiobook:_defaultOverlayBottomUnscaled()
     if ms and ms._overlayBarExtraUnscaled then
         extra = ms:_overlayBarExtraUnscaled(self:_audiobookMiniBarPixelHeight())
     else
-        local dev = Device
-        if not dev then
-            local ok, mod = pcall(require, "device")
-            if ok then dev = mod end
-        end
-        local screen = dev and dev.screen
-        if screen then
-            local bar_h = self:_audiobookMiniBarPixelHeight()
-            if screen.unscaleBySize then
-                extra = screen:unscaleBySize(bar_h)
-            elseif screen.scaleBySize then
-                local probe = screen:scaleBySize(1000)
-                if probe and probe > 0 then
-                    extra = math.max(1, math.ceil(bar_h * 1000 / probe))
-                    local steps = 0
-                    while extra > 1 and steps < 4 and screen:scaleBySize(extra - 1) >= bar_h do
-                        extra = extra - 1
-                        steps = steps + 1
-                    end
-                    steps = 0
-                    while steps < 4 and screen:scaleBySize(extra) < bar_h do
-                        extra = extra + 1
-                        steps = steps + 1
-                    end
-                end
-            end
-        end
+        local bar_h = self:_audiobookMiniBarPixelHeight()
+        local u = self:_unscalePx(bar_h)
+        if u then extra = u end
     end
     return extra + 2
 end
