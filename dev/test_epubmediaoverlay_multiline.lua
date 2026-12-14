@@ -63,10 +63,15 @@ local function count_manifest_overlays(opf_xml)
     if not manifest_block then return 0, 0 end
     local items = {}
     local overlays = 0
-    for item_str in manifest_block:gmatch("<item([^>]-)/>") do
-        local id = item_str:match('id%s*=%s*"([^"]+)"')
-        local href = item_str:match('href%s*=%s*"([^"]+)"')
-        local mo = item_str:match('media%-overlay%s*=%s*"([^"]+)"')
+    -- Same rule as EpubMediaOverlay:_parseOpfManifest: capture to the tag's
+    -- own '>' and peel a trailing "/" for the self-closing spelling, so
+    -- this counter accepts both (issue #132).
+    for item_str in manifest_block:gmatch("<item([^>]*)>") do
+        local fields = item_str:gsub("%s+$", "")
+        if fields:sub(-1) == "/" then fields = fields:sub(1, -2) end
+        local id = fields:match('id%s*=%s*"([^"]+)"')
+        local href = fields:match('href%s*=%s*"([^"]+)"')
+        local mo = fields:match('media%-overlay%s*=%s*"([^"]+)"')
         if id and href then
             items[id] = { href = href, mo = mo }
         end

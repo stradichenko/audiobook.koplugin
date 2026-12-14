@@ -321,11 +321,25 @@ function EpubMediaOverlay:_parseOpfManifest(opf_xml)
     -- paths ("text/part0007.html", "MediaOverlays/part0007.smil"), and a
     -- class of [^/>] silently dropped every such item, leaving the
     -- overlay map empty ("no media overlays found") on real books.
-    for item_str in manifest_block:gmatch("<item([^>]-)/>") do
-        local id = item_str:match('id%s*=%s*"([^"]+)"')
-        local href = item_str:match('href%s*=%s*"([^"]+)"')
-        local media_type = item_str:match('media%-type%s*=%s*"([^"]+)"')
-        local media_overlay = item_str:match('media%-overlay%s*=%s*"([^"]+)"')
+    --
+    -- Empty-element spelling: "<item .../>" and "<item ...></item>" mean
+    -- the same thing in XML and producers write both (BookOrbit writes the
+    -- closed form -- issue #132).  Matching only on "/>" dropped every item
+    -- of such a book, so the plugin reported no built-in audiobook.  The
+    -- capture stops at the tag's own '>'; for the self-closing spelling
+    -- that leaves a trailing "/" to peel, for the closed one it is already
+    -- just the attributes ("</item" lives after that '>').  A pattern
+    -- anchored on "/>" cannot express both, and a capture that runs past
+    -- this tag's '>' groups one item's attributes with the next item's.
+    for item_str in manifest_block:gmatch("<item([^>]*)>") do
+        local fields = item_str:gsub("%s+$", "")
+        if fields:sub(-1) == "/" then
+            fields = fields:sub(1, -2)
+        end
+        local id = fields:match('id%s*=%s*"([^"]+)"')
+        local href = fields:match('href%s*=%s*"([^"]+)"')
+        local media_type = fields:match('media%-type%s*=%s*"([^"]+)"')
+        local media_overlay = fields:match('media%-overlay%s*=%s*"([^"]+)"')
 
         if id and href then
             manifest_items[id] = {
