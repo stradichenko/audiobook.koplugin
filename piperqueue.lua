@@ -20,6 +20,7 @@ local _ = require("audiobook_gettext")
 
 local _utils_dir = debug.getinfo(1, "S").source:match("^@(.*/)[^/]*$") or "./"
 local WavUtils = dofile(_utils_dir .. "wavutils.lua")
+local T = require("ffi/util").template
 
 -- ── Constants ────────────────────────────────────────────────────────
 
@@ -52,6 +53,18 @@ local function dlog(...)
     if DL and DL.log then
         pcall(DL.log, ...)
     end
+end
+
+--- Name of the neural engine this queue is serving.  Piper and sanoTTS
+-- share the server machinery, so warnings that hardcoded "Piper" named the
+-- wrong engine whenever the user had selected sanoTTS (issue #135).
+local function _neural_label(engine)
+    if engine and engine.BACKENDS
+            and (engine.backend == engine.BACKENDS.SANOTTS
+                 or engine.backend == engine.BACKENDS.SANOTTS_JP) then
+        return _("sanoTTS")
+    end
+    return _("Piper")
 end
 local BATCH_SIZE    = _cpu_cores == 1 and 3 or 1  -- batch more on single-core
 -- Maximum requests queued per server via FIFO pipelining.
@@ -324,17 +337,22 @@ function PiperQueue:_cleanText(text)
 end
 
 --[[--
-Build the base Piper command (no I/O flags).
+Build the base server command (no I/O flags) for the active backend.
+@param string|nil forced_backend  Build this engine's command instead
+                                  (the benchmark measures every engine)
 @return string
 --]]
-function PiperQueue:buildBaseCommand()
+function PiperQueue:buildBaseCommand(forced_backend)
     local engine = self.engine
+    -- forced_backend lets the benchmark build one engine's command while a
+    -- different backend is the active one (it measures all bundled engines).
+    local base_backend = forced_backend or engine.backend
     -- sanoTTS-jp engine (Japanese, bring-your-own-weights): same FIFO/JSON
     -- protocol, own static musl binary, no loader prefix and no espeak
     -- flags.  Weights + dictionary paths are the user's downloads; they are
     -- quoted because plugin dirs can contain spaces.  The core has no user
     -- speed knob in v1, so no rate flag is emitted for this backend.
-    if engine.backend == engine.BACKENDS.SANOTTS_JP and engine.snt_jp_server then
+    if base_backend == engine.BACKENDS.SANOTTS_JP and engine.snt_jp_server then
         -- Paths resolve from the state fields, with the deterministic
         -- download locations as fallback so a mid-session download works
         -- without re-running detectBackend (which would reset the backend).
@@ -347,7 +365,7 @@ function PiperQueue:buildBaseCommand()
             engine.snt_jp_server, w, d)
     end
     -- sanoTTS engine: same FIFO/JSON protocol, different binary and args.
-    if engine.backend == engine.BACKENDS.SANOTTS and engine.sanotts_server then
+    if base_backend == engine.BACKENDS.SANOTTS and engine.sanotts_server then
         local exec_prefix = ""
         local plugin_dir = engine.plugin_dir
             or "/mnt/onboard/.adds/koreader/plugins/audiobook.koplugin"
@@ -411,17 +429,18 @@ function PiperQueue:buildBaseCommand()
         local phoneme_flag = vcfg.phonemes and vcfg.phonemes ~= "en"
             and string.format(" --phonemes %s", vcfg.phonemes) or ""
         -- Phonemizer: the in-process lexicon G2P (--g2p nano) replaces the
--- Phonemizer: the in-process lexicon G2P (--g2p nano) replaces the
--- per-clause espeak fork+exec, English and French alike. The
--- per-voice def wins over the sanotts_g2p setting; absent flag =
--- espeak path, byte-identical to the legacy command line.
-        -- An explicit setting (the voice-menu toggle) beats the voice def,
-        -- so the toggle stays a working escape hatch back to espeak.
+        -- per-clause espeak fork+exec, English and French alike.  An
+        -- explicit setting (the voice-menu toggle) beats the voice def, so
+        -- the toggle stays a working escape hatch back to espeak; absent
+        -- flag = espeak path, byte-identical to the legacy command line.
         local g2p = (engine.plugin and engine.plugin.getSetting
                 and engine.plugin:getSetting("sanotts_g2p", nil))
             or vcfg.g2p or "espeak"
-        local g2p_flag = g2p == "nano" and " --g2p nano" or ""
-            and " --g2p nano" or ""
+        -- Careful: a stray "and ... or ..." chain here made the flag
+        -- unconditional ("" is truthy in Lua), so the espeak escape hatch
+        -- was silently dead.  Keep this a plain conditional.
+        local g2p_flag = ""
+        if g2p == "nano" then g2p_flag = " --g2p nano" end
         -- Thread the sanoTTS server across both cores on multi-core devices
         -- (arm-neon port, patch 0004).  Older server binaries ignore the
         -- variable, so setting it unconditionally is safe.  Single-core
@@ -793,7 +812,8 @@ rm -f "$FIFO" "${FIFO}.pid" "${FIFO}.piper_pid"
             logger.err("PiperQueue: Server startup timed out (60s), per-process fallback")
             local InfoMessage = require("ui/widget/infomessage")
             UIManager:show(InfoMessage:new{
-                text = _("Piper server failed to start (timeout).\nNeural TTS may be too heavy for this device.\nSwitch to the espeak backend for reliable playback."),
+                text = T(_("%1 server failed to start (timeout).\nNeural TTS may be too heavy for this device.\nSwitch to the espeak backend for reliable playback."),
+                    _neural_label(pq.engine)),
                 timeout = 6,
             })
             pq:launchNext()
@@ -1271,7 +1291,8 @@ function PiperQueue:launchNext()
             logger.err("PiperQueue: All server FIFOs failed, per-process fallback")
             local InfoMessage = require("ui/widget/infomessage")
             UIManager:show(InfoMessage:new{
-                text = _("Piper neural TTS servers stopped responding.\nThis often happens on devices with limited RAM or CPU.\nSwitch to the espeak backend for reliable playback."),
+                text = T(_("%1 neural TTS servers stopped responding.\nThis often happens on devices with limited RAM or CPU.\nSwitch to the espeak backend for reliable playback."),
+                    _neural_label(self.engine)),
                 timeout = 6,
             })
             for _, e in ipairs(batch_entries) do e.status = "queued" end

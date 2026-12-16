@@ -4,8 +4,8 @@ Runs standardized TTS benchmarks on boilerplate text to collect
 device performance data.  Users trigger this from the plugin menu
 and share the generated report on GitHub.
 
-Tests Piper (danny-low, danny-medium if available) and espeak-ng
-on a fixed set of sentences of varying length.
+Tests espeak-ng, the bundled sanoTTS voices and Piper (danny-low,
+danny-medium if available) on a fixed set of sentences of varying length.
 
 @module benchmarkrunner
 --]]
@@ -291,6 +291,60 @@ local function benchPiper(engine, model_path, text)
     return { synth_ms = synth_ms, wav_ms = wav_ms, wav_bytes = wav_bytes }
 end
 
+--- Synthesize one sentence with the bundled sanoTTS server (blocking).
+-- The server is Piper-shaped: one JSON line on stdin per request, in and
+-- out paths as fields, WAV written to the out path.  The command comes
+-- from the real queue builder (forced to the sanoTTS branch) so the
+-- benchmark cannot drift from the playback path.  One process per
+-- sentence, like the Piper rows above, so the number includes model load;
+-- that is what the plugin itself pays when the server starts.
+-- @param engine TTSEngine
+-- @param text string
+-- @return table {synth_ms, wav_ms, wav_bytes} or nil on failure
+local function benchSanotts(engine, text)
+    if not engine or not engine.sanotts_server or not engine.sanotts_voice_dir then
+        return nil
+    end
+    local pq = engine._piper
+    if not pq then return nil end
+
+    local stamp = os.time() .. "_" .. math.random(1000, 9999)
+    local audio_file = "/tmp/bench_sanotts_" .. stamp .. ".wav"
+    local json_file = "/tmp/bench_sanotts_" .. stamp .. ".json"
+
+    local ok_line, json_line = pcall(function()
+        return pq:_buildJsonLine(text, audio_file)
+    end)
+    if not ok_line or not json_line then return nil end
+    local jf = io.open(json_file, "w")
+    if not jf then return nil end
+    jf:write(json_line)
+    jf:close()
+
+    local cmd = string.format('%s < "%s" 2>&1',
+        pq:buildBaseCommand(engine.BACKENDS.SANOTTS), json_file)
+
+    local t0 = time.now()
+    local handle = io.popen(cmd, "r")
+    local output = ""
+    if handle then
+        output = handle:read("*a") or ""
+        handle:close()
+    end
+    local synth_ms = time.to_ms(time.since(t0))
+    os.remove(json_file)
+
+    local wav_bytes = getFileSize(audio_file) or 0
+    local wav_ms = WavUtils.getDurationMs(audio_file)
+    os.remove(audio_file)
+
+    if wav_bytes == 0 then
+        return { synth_ms = synth_ms, wav_ms = 0, wav_bytes = 0,
+                 error = output:sub(1, 200) }
+    end
+    return { synth_ms = synth_ms, wav_ms = wav_ms, wav_bytes = wav_bytes }
+end
+
 --- Synthesize one sentence with the Android system TTS (blocking).
 -- Uses the same JNI bridge as normal playback but times synthesis only
 -- (no audio playback).  Completion callbacks run on the Java worker
@@ -541,6 +595,40 @@ function BenchmarkRunner.run(plugin, progress_cb)
         end
     else
         table.insert(report_lines, "── Piper ──")
+        table.insert(report_lines, "  (not available on this device)" .. linux_only_note)
+        table.insert(report_lines, "")
+    end
+
+    -- ── sanoTTS benchmark ──
+    -- The lightweight neural engine, measured on the selected voice.  It is
+    -- the engine users land on when Piper is too slow, so a report that
+    -- only covers espeak and Piper cannot answer "will sanoTTS keep up
+    -- here" (issue #135).
+    if engine and engine.sanotts_server and engine.sanotts_voice_dir
+            and engine._piper then
+        local voice = engine.sanotts_voice_name or "kristin"
+        local vcfg = engine.sanotts_voice_cfg or {}
+        if progress_cb then
+            progress_cb("Benchmarking sanoTTS (" .. tostring(voice) .. ")...")
+        end
+        local results = {}
+        for _, s in ipairs(BENCH_SENTENCES) do
+            local r = benchSanotts(engine, s.text)
+            if r then
+                r.label = s.label
+            else
+                r = { label = s.label, synth_ms = 0, wav_ms = 0, wav_bytes = 0,
+                      error = "synthesis failed" }
+            end
+            table.insert(results, r)
+        end
+        local info = string.format("sanoTTS %s  (engine=%s)",
+            tostring(voice), tostring(vcfg.engine or "?"))
+        local lines = formatEngineResults(info, results)
+        for _, line in ipairs(lines) do table.insert(report_lines, line) end
+        table.insert(report_lines, "")
+    else
+        table.insert(report_lines, "── sanoTTS ──")
         table.insert(report_lines, "  (not available on this device)" .. linux_only_note)
         table.insert(report_lines, "")
     end

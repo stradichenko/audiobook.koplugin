@@ -14,6 +14,12 @@ package.preload["logger"] = function()
     return setmetatable({}, { __index = function() return function() end end })
 end
 package.preload["audiobook_gettext"] = function() return function(s) return s end end
+package.preload["ffi/util"] = function()
+    return { template = function(s, ...)
+        local args = { ... }
+        return (s:gsub("%%(%d)", function(n) return tostring(args[tonumber(n)] or "") end))
+    end }
+end
 
 local PiperQueue = dofile(here .. "../piperqueue.lua")
 

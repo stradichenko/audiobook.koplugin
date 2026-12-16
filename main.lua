@@ -1265,7 +1265,7 @@ function Audiobook:addToMainMenu(menu_items)
                 enabled_func = function()
                     return (self.ui and self.ui.document and self._init_ok and BenchmarkRunner ~= nil) or false
                 end,
-                help_text = _("Runs a standardized TTS benchmark on test sentences using each available engine (espeak-ng, Piper). Saves a report you can share on GitHub to help document device performance. Piper tests may take several minutes on slow devices."),
+                help_text = _("Runs a standardized TTS benchmark on test sentences using each available engine (espeak-ng, sanoTTS, Piper). Saves a report you can share on GitHub to help document device performance. Neural engines may take several minutes on slow devices."),
             },
             {
                 text_func = function()

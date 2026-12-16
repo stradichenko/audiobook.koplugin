@@ -71,6 +71,18 @@ local PIPER_RTF_DEGRADE_THRESHOLD = 1.2
 -- Batches to wait after stage 1 before concluding it was not enough.
 local PIPER_RTF_STAGE2_SAMPLES = 3
 
+--- Name of the neural engine the degrade path is acting on.  The queue and
+-- the escalation are shared by Piper and sanoTTS, and these messages used
+-- to say "Piper" no matter which one was actually too slow, which reads as
+-- a warning about a different engine than the one the user selected.
+local function _neural_engine_label(engine)
+    if engine and engine.BACKENDS
+            and engine.backend == engine.BACKENDS.SANOTTS then
+        return _("sanoTTS")
+    end
+    return _("Piper")
+end
+
 local SyncController = {
     -- Playback states
     STATE = {
@@ -1016,7 +1028,8 @@ function SyncController:readNextSentence()
                 _toast_shown.veryslow = true
                 local InfoMessage = require("ui/widget/infomessage")
                 UIManager:show(InfoMessage:new{
-                    text = _("Piper is still synthesizing.\nFor faster playback, switch to the espeak backend in Tools → Audiobook → TTS Engine."),
+                    text = T(_("%1 is still synthesizing.\nFor faster playback, switch to the espeak backend in Tools → Audiobook → TTS Engine."),
+                        _neural_engine_label(controller.tts_engine)),
                     timeout = 6,
                 })
             end
@@ -3123,11 +3136,12 @@ function SyncController:_checkPiperRtfEscalation()
             local applied = {}
             if not already_low then table.insert(applied, _("low-resource mode")) end
             if not already_split then table.insert(applied, _("sentence splitting")) end
-            logger.warn("SyncController: Piper RTF degrade stage 1, rtf=",
+            local label = _neural_engine_label(self.tts_engine)
+            logger.warn("SyncController:", label, "RTF degrade stage 1, rtf=",
                 string.format("%.2f", rtf), "applied:", table.concat(applied, ", "))
             UIManager:show(InfoMessage:new{
-                text = T(_("Piper is synthesizing slower than playback (%1x realtime).\nApplying %2 to compensate (this session only)."),
-                    string.format("%.1f", rtf), table.concat(applied, " + ")),
+                text = T(_("%1 is synthesizing slower than playback (%2x realtime).\nApplying %3 to compensate (this session only)."),
+                    label, string.format("%.1f", rtf), table.concat(applied, " + ")),
                 timeout = 8,
             })
             return
@@ -3142,13 +3156,15 @@ function SyncController:_checkPiperRtfEscalation()
             return
         end
         self._piper_degrade_stage = 2
-        logger.warn("SyncController: Piper RTF degrade stage 2, rtf=",
+        local label = _neural_engine_label(self.tts_engine)
+        logger.warn("SyncController:", label, "RTF degrade stage 2, rtf=",
             string.format("%.2f", rtf), "— espeak session fallback")
         self._piper_abandoned = true
         pcall(function() pq:shutdown() end)
         self:_setPiperQueueAbandoned(true)
         UIManager:show(InfoMessage:new{
-            text = _("This device is too slow for Piper voices.\nSwitching to espeak for this session.\nPiper will be tried again the next time you start playback."),
+            text = T(_("This device is too slow for %1 voices.\nSwitching to espeak for this session.\n%1 will be tried again the next time you start playback."),
+                label),
             timeout = 8,
         })
     end
@@ -3197,15 +3213,16 @@ function SyncController:_checkPiperAbandon()
     if not reason then return end
 
     self._piper_abandoned = true
-    logger.warn("SyncController: Abandoning Piper:", reason, "-- killing servers")
+    local label = _neural_engine_label(self.tts_engine)
+    logger.warn("SyncController: Abandoning", label .. ":", reason, "-- killing servers")
     pcall(function() self.tts_engine._piper:shutdown() end)
     self:_setPiperQueueAbandoned(true)
 
     -- Show a non-blocking warning so the user understands what happened
     local InfoMessage = require("ui/widget/infomessage")
     UIManager:show(InfoMessage:new{
-        text = T(_("Piper neural TTS could not keep up on this device: %1.\n\nSwitching to espeak for the rest of this session. Piper will be tried again the next time you start playback. To keep espeak permanently, select it in:\n  Audiobook > Voice settings > TTS engine"),
-            reason),
+        text = T(_("%1 neural TTS could not keep up on this device: %2.\n\nSwitching to espeak for the rest of this session. %1 will be tried again the next time you start playback. To keep espeak permanently, select it in:\n  Audiobook > Voice settings > TTS engine"),
+            label, reason),
         timeout = 10,
     })
 end
