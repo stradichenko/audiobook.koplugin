@@ -4285,6 +4285,19 @@ function Audiobook:onPosUpdate(pos, refresh_type)
 end
 
 --[[--
+KOReader enters a degraded state on the first partial rerender after a
+rendering setting change: page numbers are provisional and the statistics
+plugin stops accounting pages until the document is reloaded.  The plugin
+avoids triggering this for its own margin changes (Utils.withFullRerender);
+this handler only records the event, so a bug report can say whether
+something else put the document there (issue #133).  Returning nil leaves
+the event for the other handlers.
+--]]
+function Audiobook:onDocumentPartiallyRerendered(first_partial_rerender)
+    dlog("doc-rerender", "partial", "first", tostring(first_partial_rerender))
+end
+
+--[[--
 Feed automatic page turns to KOReader's statistics plugin.
 
 Read-along turns pages by dispatching GotoViewRel, and on some builds that
@@ -4304,7 +4317,23 @@ function Audiobook:_reportPageToStatistics(pageno)
     -- KOReader accounts ordinary manual turns.
     if not self:_narrationActive() then return end
     local stats = self.ui and self.ui.statistics
-    if not stats or type(stats.onPageUpdate) ~= "function" then return end
+    if not stats or type(stats.onPageUpdate) ~= "function" then
+        -- Reports that show no stats at all need to say whether the
+        -- statistics plugin was even reachable (issue #133).
+        dlog("stats-page", "page", pageno, "no-statistics-plugin")
+        return
+    end
+    -- Why a forward may still count nothing is decided inside the
+    -- statistics plugin (its own enabled / finished-book / paused state),
+    -- so record those flags next to the page.  Issue #133 reports a book
+    -- with no pages and no time, and this line tells the two apart.
+    local settings = stats.settings or {}
+    dlog("stats-page", "page", pageno,
+        "enabled", tostring(settings.is_enabled),
+        "is_doc", tostring(stats.is_doc),
+        "not_frozen", tostring(stats.is_doc_not_frozen),
+        "stats_curr", tostring(stats.curr_page),
+        "paused", tostring(stats._reading_paused_ts ~= nil))
     pcall(function() stats:onPageUpdate(pageno) end)
 end
 
@@ -4829,13 +4858,22 @@ function Audiobook:_applyAudiobookChromeMarginsLive()
         end
         bottom = bottom + fh
     end
-    local ok = pcall(ui.document.setPageMargins, ui.document,
-        screen:scaleBySize(m[1]), screen:scaleBySize(m[2]),
-        screen:scaleBySize(m[3]), bottom)
+    -- A live margin change is a rendering settings change; run it with
+    -- partial rerendering off so the document does not enter KOReader's
+    -- degraded state, which disables statistics for the session (#126, #133).
+    local ok, forced_full = Utils.withFullRerender(ui, function()
+        local applied = pcall(ui.document.setPageMargins, ui.document,
+            screen:scaleBySize(m[1]), screen:scaleBySize(m[2]),
+            screen:scaleBySize(m[3]), bottom)
+        if applied then
+            ui:handleEvent(Event:new("UpdatePos"))
+        end
+        return applied
+    end)
     if ok then
         self._audiobook_chrome_margins_applied = true
-        ui:handleEvent(Event:new("UpdatePos"))
-        dlog("overlay-margin", "live-set", "bottom_px", bottom, "bar_h", bar_h)
+        dlog("overlay-margin", "live-set", "bottom_px", bottom, "bar_h", bar_h,
+            "full_rerender", forced_full and "yes" or "no")
         return true
     end
     return false
@@ -4879,7 +4917,9 @@ function Audiobook:_releaseAudiobookChromeMargins()
         if ui.rolling and ui.document and ui.document.getXPointer then
             pcall(function() keep_xp = ui.document:getXPointer() end)
         end
-        ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
+        Utils.withFullRerender(ui, function()
+            ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
+        end)
         if keep_xp and ui.rolling and not (Device and Device.isAndroid and Device:isAndroid()) then
             UIManager:scheduleIn(0.3, function()
                 if not (ui and ui.rolling and ui.document) then return end

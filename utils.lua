@@ -740,6 +740,56 @@ function Utils.getCpuCores()
     return 1  -- conservative fallback
 end
 
+--- Run a page-layout change with KOReader's partial rerendering disabled.
+--
+-- A live page-margin change is a rendering settings change.  With partial
+-- renderings enabled (KOReader's default for EPUB), ReaderRolling takes its
+-- delayed path and broadcasts DocumentPartiallyRerendered; KOReader then
+-- treats the document as degraded, and its own menu says so: "some info and
+-- features may be broken or disabled (ie. footer info, ToC, statistics…)".
+-- The statistics plugin reacts by replacing its page accounting with a
+-- no-op for the rest of the document session.
+--
+-- Reserving the read-along bar's height does exactly this on every session
+-- start, so a whole listening session could leave no pages and no reading
+-- time in the book's statistics (issues #126, #133).  Disabling partial
+-- rendering for the change forces the full path, which keeps page numbers
+-- and statistics coherent; the document's own setting is restored right
+-- after, so a later appearance change still renders partially as the user
+-- configured.  Never toggled inside ReaderRolling's rerendering automation:
+-- the module refuses it there, and a full render is already in flight.
+--
+-- @param ui table  ReaderUI (needs .document and .rolling)
+-- @param fn function  Applies the change; its return value is passed back
+-- @return any  The closure's return value, or false when it raised
+-- @return boolean  true when partial rendering was actually suspended
+function Utils.withFullRerender(ui, fn)
+    if type(fn) ~= "function" then return false, false end
+    local doc = ui and ui.document
+    local rolling = ui and ui.rolling
+    local toggled = false
+    if doc and rolling and not rolling.rendering_state
+            and type(doc.enablePartialRerendering) == "function"
+            and type(doc.isPartialRerenderingEnabled) == "function" then
+        local ok, enabled = pcall(doc.isPartialRerenderingEnabled, doc)
+        if ok and enabled then
+            toggled = pcall(doc.enablePartialRerendering, doc, false)
+        end
+    end
+    local ok_run, ret = pcall(fn)
+    if toggled then
+        pcall(doc.enablePartialRerendering, doc, true)
+    end
+    if not ok_run then
+        local logger = package.loaded["logger"]
+        if logger and logger.warn then
+            logger.warn("Utils: layout change failed:", ret)
+        end
+        return false, toggled
+    end
+    return ret, toggled
+end
+
 --- Read total system memory in kB from /proc/meminfo.
 -- @return number|nil  MemTotal in kB, or nil when unreadable
 function Utils.getMemTotalKb()

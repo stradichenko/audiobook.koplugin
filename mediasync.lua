@@ -1294,11 +1294,19 @@ function MediaSync:_reserveMiniBarSpace()
             return  -- already typeset with the inset (reopen after persist)
         end
         -- Off Android: reflow now so the bar does not cover text this session.
-        local ok = pcall(ui.document.setPageMargins, ui.document,
-            Screen:scaleBySize(m[1]), Screen:scaleBySize(m[2]),
-            Screen:scaleBySize(m[3]), Screen:scaleBySize(needed))
+        -- Full rerender: a partial one disables reading statistics for the
+        -- rest of the document session (#133).
+        local ok = Utils.withFullRerender(ui, function()
+            local applied = pcall(ui.document.setPageMargins, ui.document,
+                Screen:scaleBySize(m[1]), Screen:scaleBySize(m[2]),
+                Screen:scaleBySize(m[3]), Screen:scaleBySize(needed))
+            if applied then
+                ui:handleEvent(Event:new("UpdatePos"))
+            end
+            return applied
+        end)
         if ok then
-            ui:handleEvent(Event:new("UpdatePos"))
+            logger.warn("MediaSync: overlay margin reflowed for this session")
         end
         return
     end
@@ -1311,13 +1319,18 @@ function MediaSync:_reserveMiniBarSpace()
     if not self:_footerReclaimsHeight() or self:_miniBarAboveFooter() then
         bottom = bottom + self:_readerFooterHeight()
     end
-    local ok = pcall(ui.document.setPageMargins, ui.document,
-        Screen:scaleBySize(m[1]), Screen:scaleBySize(m[2]),
-        Screen:scaleBySize(m[3]), bottom)
+    local ok = Utils.withFullRerender(ui, function()
+        local applied = pcall(ui.document.setPageMargins, ui.document,
+            Screen:scaleBySize(m[1]), Screen:scaleBySize(m[2]),
+            Screen:scaleBySize(m[3]), bottom)
+        if applied then
+            ui:handleEvent(Event:new("UpdatePos"))
+        end
+        return applied
+    end)
     if ok then
         self._bar_space_reserved = true
         self._reserved_mini_bar_h = bar_h
-        ui:handleEvent(Event:new("UpdatePos"))
         logger.warn("MediaSync: reserved", bar_h, "px bottom margin for mini player")
     end
 end
@@ -1357,12 +1370,19 @@ function MediaSync:_releaseMiniBarSpace()
         -- On Android the live restore is the same ANR-prone reflow; it takes
         -- effect on next open. Off Android, restore immediately.
         if not Device:isAndroid() and tp and tp.unscaled_margins then
-            ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
+            -- Full rerender for the same reason as the reserve path: a
+            -- partial rerender disables reading statistics for the session
+            -- (#133).
+            Utils.withFullRerender(ui, function()
+                ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
+            end)
         end
         return
     end
     if tp and tp.unscaled_margins then
-        ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
+        Utils.withFullRerender(ui, function()
+            ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
+        end)
         logger.warn("MediaSync: restored user page margins after mini player")
     end
 end
