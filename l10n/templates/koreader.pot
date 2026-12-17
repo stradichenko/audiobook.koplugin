@@ -3186,3 +3186,75 @@ msgstr ""
 #: main.lua:2091
 msgid "Loading %1 / %2"
 msgstr ""
+
+#: main.lua:910
+msgid "Pause playback when a menu opens"
+msgstr ""
+
+#: main.lua:917
+msgid "When enabled (default), audiobook and read-aloud playback pauses while a KOReader menu or dialog is open and resumes when it closes. Resuming this way does not apply the auto-rewind amount. When disabled, playback keeps going while you browse menus; read-along highlighting pauses."
+msgstr ""
+
+#: main.lua:1236
+msgid "Auto-rewind on resume: Off"
+msgstr ""
+
+#: main.lua:1238
+msgid "Auto-rewind on resume: %1 s"
+msgstr ""
+
+#: main.lua:1244
+msgid "Auto-rewind on resume"
+msgstr ""
+
+#: main.lua:1245
+msgid "Rewind playback by this many seconds whenever you resume after pausing. 0 disables it. Opening a menu or the dictionary does not rewind."
+msgstr ""
+
+#: main.lua:1252
+msgid "Automatically rewind audiobook or read-along playback by the chosen number of seconds when you resume playback. Off by default."
+msgstr ""
+
+#: main.lua:1257
+msgid "Rewind button: %1 s"
+msgstr ""
+
+#: main.lua:1263
+msgid "Rewind button"
+msgstr ""
+
+#: main.lua:1264
+msgid "How many seconds the rewind button jumps back in audiobooks, and in read-along books when sentence mode is off."
+msgstr ""
+
+#: main.lua:1271
+msgid "How many seconds the rewind button jumps back."
+msgstr ""
+
+#: main.lua:1276
+msgid "Forward button: %1 s"
+msgstr ""
+
+#: main.lua:1282
+msgid "Forward button"
+msgstr ""
+
+#: main.lua:1283
+msgid "How many seconds the forward button jumps ahead in audiobooks, and in read-along books when sentence mode is off."
+msgstr ""
+
+#: main.lua:1290
+msgid "How many seconds the forward button jumps ahead."
+msgstr ""
+
+#: main.lua:1293
+msgid "Read-along books: Previous / next sentence"
+msgstr ""
+
+#: main.lua:1304
+msgid "When enabled, the rewind and forward buttons jump to the previous or next sentence in EPUB 3 Media Overlay read-along books (such as Storyteller books). Standalone audiobooks still use the configured seconds."
+msgstr ""
+
+#: main.lua:540
+msgid "s"
+msgstr ""

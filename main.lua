@@ -515,6 +515,38 @@ function Audiobook:onDispatcherRegisterActions()
     })
 end
 
+--- Lay out any open playback bar again (order, visibility, skip labels).
+function Audiobook:_refreshOpenPlaybackBars()
+    for _i, owner in ipairs({ self.media_sync, self.sync_controller }) do
+        local bar = owner and owner.playback_bar
+        if bar and bar.refreshLayout then pcall(bar.refreshLayout, bar) end
+    end
+end
+
+--- One numeric playback value, edited in KOReader's spin box. There is no
+--- preset list: the spin box's step and hold-step cover the common values,
+--- and the row text always shows the current one.
+function Audiobook:_showSecondsSpin(opts)
+    local SpinWidget = require("ui/widget/spinwidget")
+    local cur = tonumber(self:getSetting(opts.key, opts.default or 0)) or (opts.default or 0)
+    UIManager:show(SpinWidget:new{
+        title_text = opts.title,
+        info_text = opts.info,
+        value = math.max(opts.min, math.min(opts.max, math.floor(cur))),
+        value_min = opts.min,
+        value_max = opts.max,
+        value_step = opts.step or 1,
+        value_hold_step = opts.hold or 5,
+        unit = _("s"),
+        ok_text = _("Set"),
+        callback = function(spin)
+            self:setSetting(opts.key, math.max(opts.min, math.floor(spin.value)))
+            self:_refreshOpenPlaybackBars()
+            if opts.on_set then pcall(opts.on_set) end
+        end,
+    })
+end
+
 --- Arrange list for the large bar's buttons (KOReader's SortWidget: tap an
 --- item, move it with the arrows). Saves bar_button_order and lays the
 --- open bars out again.
@@ -539,10 +571,7 @@ function Audiobook:_arrangeBarButtons()
             local ids = {}
             for _i, it in ipairs(sw.item_table) do table.insert(ids, it.id) end
             self:setSetting("bar_button_order", ids)
-            for _i, owner in ipairs({ self.media_sync, self.sync_controller }) do
-                local bar = owner and owner.playback_bar
-                if bar and bar.refreshLayout then pcall(bar.refreshLayout, bar) end
-            end
+            self:_refreshOpenPlaybackBars()
         end,
     }
     UIManager:show(sw)
@@ -878,14 +907,14 @@ function Audiobook:addToMainMenu(menu_items)
                         help_text = _("When enabled, closing the case/cover keeps audio playing: the device stays awake while something is playing and suspends on its own within 30 seconds once playback stops or pauses. When disabled (default), playback pauses on lid close and resumes when reopened. Disabling prevents device crashes caused by audio processes running during hardware suspend."),
                     },
                     {
-                        text = _("Pause reading when a menu opens"),
+                        text = _("Pause playback when a menu opens"),
                         checked_func = function()
                             return self:getSetting("pause_on_menu", true)
                         end,
                         callback = function()
                             self:toggleSetting("pause_on_menu", true)
                         end,
-                        help_text = _("When enabled (default), read-aloud pauses while a KOReader menu or dialog is open and resumes when it closes. When disabled, narration keeps playing while you browse menus; only the sentence highlighting pauses."),
+                        help_text = _("When enabled (default), audiobook and read-aloud playback pauses while a KOReader menu or dialog is open and resumes when it closes. Resuming this way does not apply the auto-rewind amount. When disabled, playback keeps going while you browse menus; read-along highlighting pauses."),
                     },
                     {
                         text = _("Hide control bar while playing (experimental)"),
@@ -1199,6 +1228,80 @@ function Audiobook:addToMainMenu(menu_items)
                             self:toggleSetting("large_mini_bar", false)
                         end,
                         help_text = _("A taller player bar with bigger buttons that are easier to hit. Off by default. Applies the next time playback starts."),
+                    },
+                    {
+                        text_func = function()
+                            local secs = tonumber(self:getSetting("auto_rewind_on_resume", 0)) or 0
+                            if secs <= 0 then
+                                return _("Auto-rewind on resume: Off")
+                            end
+                            return T(_("Auto-rewind on resume: %1 s"), math.floor(secs))
+                        end,
+                        keep_menu_open = true,
+                        callback = function(touchmenu_instance)
+                            self:_showSecondsSpin{
+                                key = "auto_rewind_on_resume",
+                                title = _("Auto-rewind on resume"),
+                                info = _("Rewind playback by this many seconds whenever you resume after pausing. 0 disables it. Opening a menu or the dictionary does not rewind."),
+                                min = 0, max = 120, default = 0,
+                                on_set = function()
+                                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                                end,
+                            }
+                        end,
+                        help_text = _("Automatically rewind audiobook or read-along playback by the chosen number of seconds when you resume playback. Off by default."),
+                    },
+                    {
+                        text_func = function()
+                            local s = tonumber(self:getSetting("skip_back_seconds", 30)) or 30
+                            return T(_("Rewind button: %1 s"), math.max(1, math.floor(s)))
+                        end,
+                        keep_menu_open = true,
+                        callback = function(touchmenu_instance)
+                            self:_showSecondsSpin{
+                                key = "skip_back_seconds",
+                                title = _("Rewind button"),
+                                info = _("How many seconds the rewind button jumps back in audiobooks, and in read-along books when sentence mode is off."),
+                                min = 1, max = 300, default = 30,
+                                on_set = function()
+                                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                                end,
+                            }
+                        end,
+                        help_text = _("How many seconds the rewind button jumps back."),
+                    },
+                    {
+                        text_func = function()
+                            local s = tonumber(self:getSetting("skip_forward_seconds", 30)) or 30
+                            return T(_("Forward button: %1 s"), math.max(1, math.floor(s)))
+                        end,
+                        keep_menu_open = true,
+                        callback = function(touchmenu_instance)
+                            self:_showSecondsSpin{
+                                key = "skip_forward_seconds",
+                                title = _("Forward button"),
+                                info = _("How many seconds the forward button jumps ahead in audiobooks, and in read-along books when sentence mode is off."),
+                                min = 1, max = 300, default = 30,
+                                on_set = function()
+                                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                                end,
+                            }
+                        end,
+                        help_text = _("How many seconds the forward button jumps ahead."),
+                    },
+                    {
+                        text = _("Read-along books: Previous / next sentence"),
+                        keep_menu_open = true,
+                        checked_func = function()
+                            return self:getSetting("readalong_skip_mode", "time") == "sentence"
+                        end,
+                        callback = function(touchmenu_instance)
+                            local cur = self:getSetting("readalong_skip_mode", "time")
+                            self:setSetting("readalong_skip_mode", cur == "sentence" and "time" or "sentence")
+                            self:_refreshOpenPlaybackBars()
+                            if touchmenu_instance then touchmenu_instance:updateItems() end
+                        end,
+                        help_text = _("When enabled, the rewind and forward buttons jump to the previous or next sentence in EPUB 3 Media Overlay read-along books (such as Storyteller books). Standalone audiobooks still use the configured seconds."),
                     },
                     {
                         text = _("Arrange the bar's buttons"),
@@ -4574,10 +4677,12 @@ function Audiobook:_findCurrentPageSmilEntry()
     return nil
 end
 
--- Auto-pause TTS when any KOReader menu or popup opens (setting
+-- Auto-pause playback when any KOReader menu or popup opens (setting
 -- "pause_on_menu", default on: while you browse a menu you are not
--- following the audio). With the setting off, TTS keeps playing under
--- menus and only the highlight work pauses (see SyncController).
+-- following the audio). Covers TTS, audiobooks and EPUB read-along. With
+-- the setting off, playback keeps going under menus and only the read-along
+-- highlight work pauses (see SyncController). An auto-resume does not run
+-- the auto-rewind-on-resume amount.
 -- NOTE: ShowConfigMenu event is consumed by ReaderConfig before reaching us,
 -- so onShowConfigMenu may never fire. The PlaybackBar handles its own
 -- visibility via paintTo (checks for overlay widgets in the stack).
@@ -4590,7 +4695,11 @@ function Audiobook:onShowReaderMenu()
     if not self:_pauseOnMenu() then return end
     if self.sync_controller and self.sync_controller:isPlaying() then
         self._paused_by_menu = true
-        self.sync_controller:pause()
+        self.sync_controller:pause(true)
+    end
+    if self.media_sync and self.media_sync:isPlaying() then
+        self._media_paused_by_menu = true
+        self.media_sync:pause(true)
     end
 end
 
@@ -4599,7 +4708,13 @@ function Audiobook:onCloseReaderMenu()
     if self._paused_by_menu then
         self._paused_by_menu = false
         if self.sync_controller and self.sync_controller:isPaused() then
-            self.sync_controller:resume()
+            self.sync_controller:resume(true)
+        end
+    end
+    if self._media_paused_by_menu then
+        self._media_paused_by_menu = false
+        if self.media_sync and self.media_sync:isPaused() then
+            self.media_sync:resume(true)
         end
     end
 end
@@ -4610,7 +4725,11 @@ function Audiobook:onShowConfigMenu()
     if not self:_pauseOnMenu() then return end
     if self.sync_controller and self.sync_controller:isPlaying() then
         self._paused_by_menu = true
-        self.sync_controller:pause()
+        self.sync_controller:pause(true)
+    end
+    if self.media_sync and self.media_sync:isPlaying() then
+        self._media_paused_by_menu = true
+        self.media_sync:pause(true)
     end
 end
 
@@ -4619,7 +4738,13 @@ function Audiobook:onCloseConfigMenu()
     if self._paused_by_menu then
         self._paused_by_menu = false
         if self.sync_controller and self.sync_controller:isPaused() then
-            self.sync_controller:resume()
+            self.sync_controller:resume(true)
+        end
+    end
+    if self._media_paused_by_menu then
+        self._media_paused_by_menu = false
+        if self.media_sync and self.media_sync:isPaused() then
+            self.media_sync:resume(true)
         end
     end
 end

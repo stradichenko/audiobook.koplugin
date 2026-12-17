@@ -98,6 +98,9 @@ local AudiobookPlayer = InputContainer:extend{
     -- current / next sentence, see setLines) in place of the cover, plus a
     -- sync row.
     large_mini_bar = false,
+    -- Read-along metadata for the skip labels and sentence mode.
+    overlay_mode = false,
+    has_sentences = false,
     lines_mode = false,
     -- TTS read-along only: hide_tts_progress_bar drops the scrubber row from
     -- the full player (the widget still exists for the scrub/seek code).
@@ -404,7 +407,7 @@ function AudiobookPlayer:setupUI()
 
     -- ── Playback controls: all same size ──
     self.skip_back_button = Button:new{
-        text = "⏴30",
+        text = self:_skipBackLabel(false),
         width = button_size,
         height = button_size,
         text_font_size = 13,
@@ -448,7 +451,7 @@ function AudiobookPlayer:setupUI()
     }
 
     self.skip_forward_button = Button:new{
-        text = "30⏵",
+        text = self:_skipForwardLabel(false),
         width = button_size,
         height = button_size,
         text_font_size = 13,
@@ -1707,8 +1710,48 @@ function AudiobookPlayer:_orderBar(by_id)
     return left, right
 end
 
---- Lay the large bar out again after its order changed.
+--- True when the skip buttons should step by sentence rather than seconds.
+-- TTS is always sentence based; read-along books only when the setting says so.
+function AudiobookPlayer:_isSentenceSkipMode()
+    if self.tts_mode then return true end
+    if self.overlay_mode or self.has_sentences then
+        local p = self.plugin
+        if p and p.getSetting and p:getSetting("readalong_skip_mode", "time") == "sentence" then
+            return true
+        end
+    end
+    return false
+end
+
+function AudiobookPlayer:_skipBackLabel(_mini)
+    if self:_isSentenceSkipMode() then
+        return "⏴S"
+    end
+    local p = self.plugin
+    local secs = (p and p.getSetting and tonumber(p:getSetting("skip_back_seconds", 30))) or 30
+    secs = math.max(1, math.floor(secs))
+    return "⏴" .. tostring(secs)
+end
+
+function AudiobookPlayer:_skipForwardLabel(_mini)
+    if self:_isSentenceSkipMode() then
+        return "S⏵"
+    end
+    local p = self.plugin
+    local secs = (p and p.getSetting and tonumber(p:getSetting("skip_forward_seconds", 30))) or 30
+    secs = math.max(1, math.floor(secs))
+    return tostring(secs) .. "⏵"
+end
+
+--- Lay the open bars out again after the order or skip settings changed.
 function AudiobookPlayer:refreshLayout()
+    -- The full-screen skip buttons carry the configured amount or S label.
+    if self.skip_back_button then
+        self.skip_back_button:setText(self:_skipBackLabel(false), self.skip_back_button.width)
+    end
+    if self.skip_forward_button then
+        self.skip_forward_button:setText(self:_skipForwardLabel(false), self.skip_forward_button.width)
+    end
     if not self.large_mini_bar then return end
     local ok, err = pcall(self._buildLargeMiniBar, self)
     if not ok then
