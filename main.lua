@@ -523,6 +523,54 @@ function Audiobook:_refreshOpenPlaybackBars()
     end
 end
 
+function Audiobook:_isBarButtonVisible(id)
+    if id == "play" then return true end
+    local hidden = self:getSetting("bar_hidden_buttons", nil)
+    return not (type(hidden) == "table" and hidden[id] == true)
+end
+
+function Audiobook:_toggleBarButtonVisibility(id)
+    if id == "play" then return end
+    local hidden = self:getSetting("bar_hidden_buttons", nil)
+    local copy = {}
+    if type(hidden) == "table" then
+        for k, v in pairs(hidden) do
+            if v then copy[k] = true end
+        end
+    end
+    if copy[id] then
+        copy[id] = nil
+    else
+        copy[id] = true
+    end
+    self:setSetting("bar_hidden_buttons", copy)
+    self:_refreshOpenPlaybackBars()
+end
+
+function Audiobook:_buildBarVisibilitySubmenu()
+    local ok, ABP = pcall(dofile, PLUGIN_PATH .. "audiobookplayer.lua")
+    local items = {}
+    if ok and ABP and ABP.BAR_ITEMS then
+        for _i, it in ipairs(ABP.BAR_ITEMS) do
+            if it.id ~= "play" then
+                local btn_id = it.id
+                table.insert(items, {
+                    text = it.label(),
+                    keep_menu_open = true,
+                    checked_func = function()
+                        return self:_isBarButtonVisible(btn_id)
+                    end,
+                    callback = function(touchmenu_instance)
+                        self:_toggleBarButtonVisibility(btn_id)
+                        if touchmenu_instance then touchmenu_instance:updateItems() end
+                    end,
+                })
+            end
+        end
+    end
+    return items
+end
+
 --- One numeric playback value, edited in KOReader's spin box. There is no
 --- preset list: the spin box's step and hold-step cover the common values,
 --- and the row text always shows the current one.
@@ -1304,15 +1352,19 @@ function Audiobook:addToMainMenu(menu_items)
                         help_text = _("When enabled, the rewind and forward buttons jump to the previous or next sentence in EPUB 3 Media Overlay read-along books (such as Storyteller books). Standalone audiobooks still use the configured seconds."),
                     },
                     {
+                        text = _("Status bar buttons"),
+                        sub_item_table_func = function()
+                            return self:_buildBarVisibilitySubmenu()
+                        end,
+                        help_text = _("Choose which buttons are shown or hidden on the player status bar. Play/pause always stays visible. Changes apply immediately to any open bar."),
+                    },
+                    {
                         text = _("Arrange the bar's buttons"),
                         keep_menu_open = true,
-                        enabled_func = function()
-                            return self:getSetting("large_mini_bar", false) and true or false
-                        end,
                         callback = function()
                             self:_arrangeBarButtons()
                         end,
-                        help_text = _("Tap an item, then move it with the arrows. Buttons above \"Title and time\" sit to its left, those below it to its right; ✕ stays at the end. Each bar shows only the buttons that apply to it. Large player bar only."),
+                        help_text = _("Tap an item, then move it with the arrows. Buttons above \"Title and time\" sit to its left, those below it to its right; ✕ stays at the end. Each bar shows only the buttons that apply to it and are not hidden."),
                     },
                     {
                         text = _("Line-by-line view in the full-screen player"),

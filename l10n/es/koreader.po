@@ -3652,3 +3652,23 @@ msgstr ""
 #: main.lua:540
 msgid "s"
 msgstr ""
+
+#: main.lua:1355
+msgid "Status bar buttons"
+msgstr ""
+
+#: main.lua:1359
+msgid "Choose which buttons are shown or hidden on the player status bar. Play/pause always stays visible. Changes apply immediately to any open bar."
+msgstr ""
+
+#: audiobookplayer.lua:1417
+msgid "Rewind / previous sentence"
+msgstr ""
+
+#: audiobookplayer.lua:1419
+msgid "Forward / next sentence"
+msgstr ""
+
+#: main.lua:1367
+msgid "Tap an item, then move it with the arrows. Buttons above \"Title and time\" sit to its left, those below it to its right; ✕ stays at the end. Each bar shows only the buttons that apply to it and are not hidden."
+msgstr ""
