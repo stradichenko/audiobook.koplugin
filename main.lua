@@ -43,6 +43,19 @@ local function dlog(...)
     end
 end
 
+--- Utils is populated by init() Phase 1.  A margin change must not crash if
+--- that phase partly failed (and the module must be loadable without
+--- init() for the dev tests), so load it on first use when the upvalue is
+--- still nil.  The path comes from this file's own location, which is valid
+--- before any plugin instance exists.
+local _module_dir = (debug.getinfo(1, "S").source or ""):match("^@(.*/)") or "./"
+local function pluginUtils()
+    if Utils then return Utils end
+    local ok, mod = pcall(dofile, _module_dir .. "utils.lua")
+    if ok and mod then Utils = mod end
+    return Utils
+end
+
 local Audiobook = WidgetContainer:extend{
     name = "audiobook",
     is_doc_only = false,
@@ -5038,7 +5051,7 @@ function Audiobook:_applyAudiobookChromeMarginsLive()
     -- A live margin change is a rendering settings change; run it with
     -- partial rerendering off so the document does not enter KOReader's
     -- degraded state, which disables statistics for the session (#126, #133).
-    local ok, forced_full = Utils.withFullRerender(ui, function()
+    local ok, forced_full = pluginUtils().withFullRerender(ui, function()
         local applied = pcall(ui.document.setPageMargins, ui.document,
             screen:scaleBySize(m[1]), screen:scaleBySize(m[2]),
             screen:scaleBySize(m[3]), bottom)
@@ -5081,6 +5094,20 @@ function Audiobook:_releaseAudiobookChromeMargins()
         dlog("overlay-margin", "restored-settings", orig)
         return
     end
+    -- The document is on its way out: do NOT re-render (issue #139).
+    -- The inset was applied with document:setPageMargins, but
+    -- ReaderTypeset.unscaled_margins and the copt_* sidecar settings still
+    -- hold the user's margins, so the next open typesets correctly without
+    -- this.  A re-render here is wasted work that also races the close:
+    -- it sets ReaderAnnotation.needs_update, ReaderUI:onClose closes the
+    -- document, and the SaveSettings that FlushSettings sends afterwards
+    -- then runs updatePageNumbers() against the closed document and
+    -- crashes (credocument: attempt to index '_document' (a boolean)).
+    -- It also added ~3 s to every close with the bar up.
+    if self._closing_document then
+        dlog("overlay-margin", "skipped-live-restore", "reason", "closing")
+        return
+    end
     local tp = ui.typeset
     if tp and tp.unscaled_margins then
         local Event = require("ui/event")
@@ -5094,7 +5121,7 @@ function Audiobook:_releaseAudiobookChromeMargins()
         if ui.rolling and ui.document and ui.document.getXPointer then
             pcall(function() keep_xp = ui.document:getXPointer() end)
         end
-        Utils.withFullRerender(ui, function()
+        pluginUtils().withFullRerender(ui, function()
             ui:handleEvent(Event:new("SetPageMargins", tp.unscaled_margins))
         end)
         if keep_xp and ui.rolling and not (Device and Device.isAndroid and Device:isAndroid()) then
@@ -5170,6 +5197,9 @@ end
 --- Pin the overlay mini-bar and restore the last sentence (highlighted,
 --- audio armed, not playing) so Play continues from there.
 function Audiobook:onReaderReady()
+    -- A document is open again: a later close must restore margins live
+    -- (issue #139's guard).
+    self._closing_document = false
     if not self._init_ok or not self.media_sync then return end
     if not self:getSetting("keep_media_overlay_bar", false) then return end
     if not (self.ui and self.ui.rolling and self.ui.document) then return end
@@ -5203,6 +5233,12 @@ end
 
 function Audiobook:onCloseDocument()
     logger.warn("Audiobook: onCloseDocument event received")
+    -- Flag first: stopReadAlong below releases the bar's margin reservation,
+    -- and a live margin restore here would re-render a document that
+    -- ReaderUI is about to close (issue #139).  Cleared on the next
+    -- document open so a plugin instance that survives a document switch
+    -- still restores margins normally.
+    self._closing_document = true
     pcall(self._cancelOverlayLoad, self, "document closed")
     -- Re-assert the overlay inset into the sidecar before ReaderConfig writes
     -- copt_* (SaveSettings fires before CloseDocument, so this only covers
@@ -5223,6 +5259,10 @@ end
 -- without CloseDocument firing first, force-stop everything.
 function Audiobook:onCloseWidget()
     logger.warn("Audiobook: onCloseWidget event received")
+    -- Same rule as onCloseDocument: the widget tree is going away, so the
+    -- margin restore must not re-render (issue #139 handles the
+    -- CloseDocument half; this covers a teardown that skips it).
+    self._closing_document = true
     -- Do NOT stop the session recorder here for the same reason as above:
     -- widget teardown can happen when switching documents, and we want the
     -- recording to continue.

@@ -736,6 +736,46 @@ function AudiobookPlayer:_applyMinimizedGeometry()
     self.covers_footer = not self:_shouldSitAboveFooter()
     self.dimen.h = self._mini_height
     self.dimen.y = self:_miniBarY()
+    -- Gesture actions while minimized (issue #138).
+    --
+    -- The Dispatcher runs most gesture actions with UIManager:sendEvent,
+    -- which hands the event to the topmost non-toast window and, if that
+    -- one declines, only to LOWER windows flagged is_always_active. While
+    -- minimized this bar is the topmost window and it declines non-gesture
+    -- events on purpose, so every Dispatcher action was dropped.
+    --
+    -- The flag has to go on the READER, not on this bar: the loop marks the
+    -- topmost widget as already checked before calling it, so a flag on the
+    -- bar is never consulted for a lower window's benefit. ReaderUI is the
+    -- window below, and flagging it is KOReader's own mechanism for this
+    -- case ("widgets that ... listen to Dispatcher events", uimanager.lua).
+    -- The bar still sees each event first and declines it; a dialog stacked
+    -- between the two also still gets its turn before the reader.
+    --
+    -- Cleared on restore/hide so ordinary reading has no always-active
+    -- widget attached to it.
+    local ui = self.ui_widget
+    if ui and ui ~= self then
+        -- rawget: the flag is a plain field, and reading through any
+        -- metatable would save a default value instead of nil and then
+        -- "restore" that on clear.
+        self._marked_always_active = rawget(ui, "is_always_active")
+        self._marked_always_active_set = true
+        ui.is_always_active = true
+    end
+end
+
+--- Undo the always-active flag _applyMinimizedGeometry put on the reader.
+-- Restores whatever value the reader had, so a host that already used the
+-- flag for its own purpose is left as it was.
+function AudiobookPlayer:_clearAlwaysActiveBelow()
+    local ui = self.ui_widget
+    if not ui or ui == self or not self._marked_always_active_set then
+        return
+    end
+    ui.is_always_active = rawget(self, "_marked_always_active")
+    self._marked_always_active = nil
+    self._marked_always_active_set = nil
 end
 
 -- Callback handlers
@@ -784,6 +824,7 @@ function AudiobookPlayer:_restore()
     -- The nudge box is positioned relative to the mini bar; drop it instead
     -- of leaving it floating over the expanded player.
     self:_closeSyncOverlay()
+    self:_clearAlwaysActiveBelow()
     self._minimized = false
     -- A hold in progress cannot outlive the bar it started on.
     self._hold_on_bar = nil
@@ -2535,6 +2576,7 @@ end
 
 function AudiobookPlayer:hide()
     self.visible = false
+    self:_clearAlwaysActiveBelow()
     self._minimized = false
     self._hold_on_bar = nil
     -- Stop the TTS context cycler so it does not keep a timer alive (and
@@ -3053,6 +3095,8 @@ function AudiobookPlayer:onSetDimensions(size, rotation_mode)
 end
 
 function AudiobookPlayer:onCloseWidget()
+    -- Never leave the reader flagged always-active after the bar is gone.
+    self:_clearAlwaysActiveBelow()
     -- Dismiss the speed picker if the player is closed while it is open.
     if self._speed_dialog then
         UIManager:close(self._speed_dialog)
