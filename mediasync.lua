@@ -1391,8 +1391,21 @@ function MediaSync:_releaseMiniBarSpace()
     end
 end
 
+-- Resolve the rendered page at the instant of pause/play, including synced jumps.
+local function narrationPage(sync)
+    local ui = sync.plugin and sync.plugin.ui
+    local doc = ui and ui.document
+    if not (sync.overlay_mode and doc) then return nil end
+    local ok, pg = pcall(function()
+        return doc:getPageFromXPointer(doc:getXPointer())
+    end)
+    if ok and type(pg) == "number" then return pg end
+    return ui.view and ui.view.state and ui.view.state.page
+end
+
 function MediaSync:pause(auto)
     if self.state ~= self.STATE.PLAYING then return end
+    self._paused_reader_page = narrationPage(self)
     -- Snapshot position before flipping state so a later STOPPED→play restart
     -- (or Android seek-restart) continues from here, not the original start.
     -- Android only: the other backends compute position as elapsed play time
@@ -1486,6 +1499,13 @@ function MediaSync:resume(auto)
     end
     self._user_paused = false
     self._auto_paused_by_overlay = false
+    if not auto and self.overlay_mode and self._paused_reader_page then
+        local page = narrationPage(self)
+        if page and page ~= self._paused_reader_page then
+            self.plugin:startMediaPlayback()
+            return
+        end
+    end
     -- Resume on the SMIL timeline pause mark (optionally rewound by the
     -- configured auto-rewind-on-resume amount) before starting audio.
     -- The _seek_offset/_paused_position writes are Android only for the same
@@ -1506,7 +1526,7 @@ function MediaSync:resume(auto)
     -- Auto-resume (a menu or the dictionary closing) must not jump the
     -- audio back: only a user resume rewinds.  The setting would otherwise
     -- turn every dictionary lookup into a seek.
-    local rewind = (not auto) and self:getAutoRewindSeconds() or 0
+    local rewind = (not auto and not self.overlay_mode) and self:getAutoRewindSeconds() or 0
     if rewind > 0 and self.media_engine then
         if self.overlay_mode and resume_pos < rewind then
             local ch_pos, ch_dur = self:_overlayChapterProgress(resume_pos)
@@ -3021,6 +3041,8 @@ function MediaSync:showPlaybackBar()
                 self:pause()
             elseif self.state == self.STATE.PAUSED then
                 self:resume()
+            elseif self.overlay_mode and self.state == self.STATE.STOPPED and self.plugin then
+                self.plugin:startMediaPlayback()
             elseif self.media_engine and self.media_engine.current_path then
                 -- After a hard stop / botched track advance the bar can stay
                 -- visible while state is STOPPED — play must restart audio.

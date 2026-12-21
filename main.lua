@@ -514,6 +514,12 @@ end
 function Audiobook:onDispatcherRegisterActions()
     local ok, Dispatcher = pcall(require, "dispatcher")
     if not ok then return end
+    Dispatcher:registerAction("audiobook_toggle_embedded", {
+        category = "none",
+        event = "AudiobookToggleEmbedded",
+        title = _("Toggle embedded narration"),
+        reader = true,
+    })
     Dispatcher:registerAction("audiobook_toggle", {
         category = "none",
         event = "AudiobookToggle",
@@ -1874,7 +1880,9 @@ end
 function Audiobook:_startMediaPlaybackForDocument(doc_path)
     -- Try SMIL Media Overlays first
     if self:_hasMediaOverlays() then
-        self:_startSmilPlayback(doc_path, nil, true)
+        self._readaloud_browsing_away = false
+        pcall(function() self:_hideReturnToReadAloudButton() end)
+        self:_startSmilPlayback(doc_path, nil, false)
         return
     end
 
@@ -2563,32 +2571,15 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
             if base and parser._chapter_titles then
                 chapter_title = parser._chapter_titles[base]
             end
-            self:_saveAlignedPosition(doc_path, chosen_entry.audio_path, chosen_entry.start_time, chapter_title)
-        else
-            -- Map the current crengine DocFragment index through the spine to a
-            -- content document, then to that document's first timing entry
-            -- (scanning forward past front matter that has no narration).
-            local cur_xp = self.ui and self.ui.document
-                and self.ui.document:getXPointer()
-            local frag_idx = cur_xp and tonumber(cur_xp:match("DocFragment%[(%d+)%]"))
-            local spine = parser._spine_hrefs or {}
-            if frag_idx and spine[frag_idx] then
-                for si = frag_idx, #spine do
-                    local base = spine[si]
-                    for _, e in ipairs(timing_data) do
-                        if e.audio_path and e.text_doc
-                            and (e.text_doc:match("([^/]+)$") == base) then
-                            start_file, start_time = e.audio_path, e.start_time
-                            break
-                        end
-                    end
-                    if start_file then break end
-                end
+            if not opts.prepare_only then
+                self:_saveAlignedPosition(doc_path, chosen_entry.audio_path, chosen_entry.start_time, chapter_title)
             end
-            logger.warn("Audiobook: SMIL start-position cur_xp=", tostring(cur_xp),
-                "frag_idx=", frag_idx, "#spine=", #spine,
-                "start_file=", start_file and start_file:match("([^/]+)$") or "nil",
-                "start_time=", start_time)
+        else
+            UIManager:show(InfoMessage:new{
+                text = _("No narration located on this page. Select a sentence and choose Play aligned audiobook from here."),
+                timeout = 5,
+            })
+            return
         end
 
         if not opts.prepare_only then
@@ -2634,7 +2625,9 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
         end
         -- Jump the book view straight to the chosen SMIL entry (by fragment),
         -- not a page-by-page crawl and not a fragile start_time lookup.
-        if started and self.media_sync.overlay_mode then
+        if started and opts.prepare_only then
+            self.media_sync:_refreshPlaybackTimeUi()
+        elseif started and self.media_sync.overlay_mode then
             logger.warn("Audiobook: navigating view to entry",
                 chosen_entry and chosen_entry.fragment_id, "t=", start_position)
             local ok_nav, nav_err = pcall(function()
@@ -2682,14 +2675,9 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
     end
 
     if opts.prepare_only then
-        -- Arming the pinned bar on book open: resume the saved mark silently
-        -- (no prompt, no audio); Play continues from there.
-        if allow_resume and not (start_entry and start_entry.audio_path) then
-            local saved_pos = self:_getSavedAlignedPosition(doc_path)
-            if saved_pos and saved_pos > 10 then
-                start_entry = self:_resumeEntryFromSave(doc_path, timing_data, by_file)
-            end
-        end
+        -- Prepare the visible page silently. Play looks it up again after reflow.
+        local ok, entry = pcall(self._entryOnCurrentPage, self, parser, timing_data)
+        start_entry = ok and entry or nil
         if not (start_entry and start_entry.audio_path) then
             pcall(function() self.media_sync:pinOverlayChrome() end)
             return
@@ -4333,6 +4321,23 @@ function Audiobook:peekNextPageText()
 end
 
 -- Event handlers
+function Audiobook:onAudiobookToggleEmbedded()
+    if not self._init_ok or not self.media_sync then self:_showInitError(); return true end
+    local sync = self.media_sync
+    if sync.overlay_mode and sync:isPlaying() then
+        self:pauseReadAlong()
+    elseif sync.overlay_mode and sync:isPaused() then
+        self:resumeReadAlong()
+    elseif sync.state == "stopped" and self.ui and self.ui.document then
+        if self:_hasMediaOverlays() then
+            self:startMediaPlayback()
+        else
+            UIManager:show(InfoMessage:new{ text = _("Open an EPUB with embedded narration."), timeout = 3 })
+        end
+    end
+    return true
+end
+
 function Audiobook:onAudiobookToggle()
     if not self._init_ok then self:_showInitError(); return true end
     -- When media playback is active (no document needed), toggle that

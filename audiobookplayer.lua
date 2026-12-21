@@ -884,7 +884,7 @@ function AudiobookPlayer:onSpeed()
     local ButtonDialog = require("ui/widget/buttondialog")
     local min_speed = self.tts_mode and 0.25 or 0.5
     local max_speed = self.tts_mode and 2.0 or 3.0
-    local presets = { 0.8, 1.0, 1.25, 1.5, 2.0 }
+    local presets = { 1.0, 1.25, 1.5, 1.75, 2.0 }
     local player = self
     local current = self.playback_speed or 1.0
 
