@@ -2335,6 +2335,12 @@ function MediaEngine:_playSystemGstLaunchFfmpeg(gen)
     local apad_s = apple and 1.5 or 1.0
     -- adelay prepends silence inside the decoded stream; getPosition() subtracts it.
     self._progress_adelay_s = adelay_ms / 1000
+    -- Capture the actual running rate. setSpeed changes the requested rate
+    -- before reading the previous pipeline's position for the next seek.
+    local stream_rate = self._playback_speed or 1.0
+    self._kindle_stream_rate = stream_rate
+    local chain = self:_persistentFilterChain()
+    local before_delay = chain ~= "" and (chain .. ",") or ""
 
     -- :all=1 is required because the input may be stereo: without it adelay
     -- would delay only channel 0 and -ac 1 would mix delayed left with
@@ -2342,17 +2348,17 @@ function MediaEngine:_playSystemGstLaunchFfmpeg(gen)
     local pipeline = string.format(
         "%s -loglevel error -progress '%s' -nostats -ss %.3f -i '%s'"
         .. " -f s16le -ar 22050 -ac 1"
-        .. " -af adelay=%d:all=1%s,apad=pad_dur=%.1f - 2>/dev/null"
+        .. " -af %sadelay=%d:all=1,apad=pad_dur=%.1f - 2>/dev/null"
         .. " | %s %s"
         .. " ! '%s'"
         .. " ! mixersink stream-type=Music sync=true",
         ffmpeg:gsub("'", "'\\''"), progress_file:gsub("'", "'\\''"), seek,
-        self.current_path:gsub("'", "'\\''"), adelay_ms, self:_volumeFilterPart(), apad_s,
+        self.current_path:gsub("'", "'\\''"), before_delay, adelay_ms, apad_s,
         gst_cmd, fdsrc_args, raw_caps)
     -- out_time is the PRODUCER side: it leads what the listener hears by the
     -- whole downstream buffer -- OS pipe (~1.5 s when full) + gst/mixersink
     -- ring (~0.9 s) + BT chain (~0.3 s) ~= 2.7 s.  AirPods buffer a bit more.
-    self.position_latency_s = apple and 3.2 or 2.7
+    self.position_latency_s = (apple and 3.2 or 2.7) * stream_rate
     logger.warn("MediaEngine: system gst-launch (ffmpeg stream) gen=", gen,
         "seek_offset=", seek, "progress=", progress_file,
         "apple_airpods=", apple and "yes" or "no",
@@ -3831,7 +3837,7 @@ function MediaEngine:getPosition()
         local ot = self:_readLastOutTime()
         if ot then
             return (self._seek_offset or 0)
-                + math.max(0, ot - (self._progress_adelay_s or 0))
+                + math.max(0, ot - (self._progress_adelay_s or 0)) * (self._kindle_stream_rate or 1.0)
         end
         -- No numeric out_time yet.  Hold at seek_offset during the brief
         -- intro/startup (mirrors the iPad sitting on the first line until
