@@ -1,5 +1,7 @@
 # sanoTTS engine (int8 neural TTS, low-resource tier)
 
+For the 2026-12-23 assessment of upstream sanoTTS against this engine, including the DSP voice family and the licensing position, see [SOTA: sanoTTS](../docs/SOTA_sanotts.md).
+
 A tiny neural TTS engine that slots between Piper (quality tier) and
 espeak-ng (fallback) in the backend list. Runs real-time on a Kobo Clara
 (measured RTF 0.15 on a dual-core Libra Color; 0.33-class on single-core)

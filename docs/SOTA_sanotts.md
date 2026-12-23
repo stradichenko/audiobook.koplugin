@@ -1,3 +1,10 @@
+---
+title: SOTA: sanoTTS
+description: Evaluation of upstream sanoTTS updates and the on-device TTS ecosystem against the plugin's four engines.
+categories: [research, tts]
+tags: [sanotts, tts, embedded, quantization, licensing, dsp-decoder, kobo]
+---
+
 # SOTA: sanoTTS
 > As of 2026-12-23. Mode: evaluate. Scope: upstream sanoTTS and the adjacent on-device TTS ecosystem, measured against audiobook.koplugin v0.6.25 (HEAD 5787dc1). Last evaluation: 2026-09-24. Every source is dated; nothing cited is older than 12 months.
 
@@ -107,6 +114,10 @@ Local defects this run confirmed, independent of upstream:
 - **Unpatched fp32 NEON edits.** `sanotts/mcu/src/snt_front_f32.c` (2 sites) and `snt_piperlite.c` (3 sites) carry `__ARM_NEON` code that no file in `sanotts/patches/` records. Packaging only fetches the core when `src/snt_tts.c` is missing, so a local tree keeps the edits and a clean clone or CI run builds without them.
 - **nano is a complete engine with no user path.** `snt_server.c:33` supports `--engine nano`, `dev/snt-bench.sh:76-79` benches it, but no voice definition or menu entry exists and `package-for-kobo.sh:303-317` never copies `voice-nano`.
 - **README drift.** `sanotts/README.md:14-21` lists three engines and omits the f32 engine; the manual rebuild block omits `snt_front_f32.c`, `snt_piperlite.c` and the French lexicon files, and still cites `snt_kernels_ref.c`.
+
+### Local grounding
+
+The measurements and provenance behind the comparison table live in four notes. [sanoTTS engine](../sanotts/README.md) documents the server, voices, patches and runtime flags; [sanoTTS kernel benchmarks](../dev/snt-bench-RESULTS.md) holds the device RTF matrix and the amy not-real-time finding; [sanoTTS-jp provenance](../sanotts-jp/PROVENANCE.md) pins the vendored Japanese core; and [Paradee plan](../dev/paradee/PLAN.md) records the ONNX Runtime baseline that rules out Kitten TTS on ARMv7.
 
 ## Recommendations
 
