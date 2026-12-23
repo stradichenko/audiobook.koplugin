@@ -13,6 +13,7 @@
  * by the caller, as the model expects). Timing is reported per stage.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,7 +61,11 @@ static int write_wav(const char *path, const float *pcm, long n, int rate) {
     fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
     for (long i = 0; i < n; i++) {
         float s = pcm[i];
-        if (s > 1.0f) s = 1.0f;
+        /* NaN survives both clamps and reaches the cast, which is undefined
+         * behaviour and can leave a full-scale click in the WAV.  Silence is
+         * the safe value. */
+        if (!isfinite(s)) s = 0.0f;
+        else if (s > 1.0f) s = 1.0f;
         else if (s < -1.0f) s = -1.0f;
         int16_t v = (int16_t)(s * 32767.0f);
         fwrite(&v, 2, 1, f);

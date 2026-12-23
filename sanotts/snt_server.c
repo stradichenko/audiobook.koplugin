@@ -64,6 +64,7 @@
  * Sources: sanoTTS mcu core and nano lexicon G2P (MIT/Apache-2.0), server
  * written for the audiobook.koplugin spike. */
 #define _POSIX_C_SOURCE 200809L
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,7 +132,11 @@ static int wav_cb(const float *pcm, int count, void *user) {
     WavSink *w = (WavSink *)user;
     for (int i = 0; i < count; i++) {
         float s = pcm[i];
-        if (s > 1.0f) s = 1.0f;
+        /* NaN survives both clamps and reaches the cast, which is undefined
+         * behaviour and can leave a full-scale click in the WAV.  Silence is
+         * the safe value. */
+        if (!isfinite(s)) s = 0.0f;
+        else if (s > 1.0f) s = 1.0f;
         else if (s < -1.0f) s = -1.0f;
         int16_t v = (int16_t)(s * 32767.0f);
         if (fwrite(&v, sizeof v, 1, w->fh) != 1) return 1;
@@ -712,7 +717,9 @@ static int synth_clause_pq8(snt_front_q8_model *fq, snt_piperlite_q8_model *dq,
         long n = (long)frames * SNT_PIPERLITE_Q8_HOP;
         for (long i = 0; i < n; i++) {
             float s = audio[i];
-            if (s > 1.0f) s = 1.0f;
+            /* Same non-finite gate as wav_cb: silence, never a NaN cast. */
+            if (!isfinite(s)) s = 0.0f;
+            else if (s > 1.0f) s = 1.0f;
             else if (s < -1.0f) s = -1.0f;
             int16_t v = (int16_t)(s * 32767.0f);
             if (fwrite(&v, sizeof v, 1, sink->fh) != 1) { rc = -1; break; }
@@ -793,7 +800,9 @@ static int synth_clause_f32(snt_front_model *fm, snt_piperlite_model *dm,
         long n = (long)frames * SNT_PIPERLITE_HOP;
         for (long i = 0; i < n; i++) {
             float s = audio[i];
-            if (s > 1.0f) s = 1.0f;
+            /* Same non-finite gate as wav_cb: silence, never a NaN cast. */
+            if (!isfinite(s)) s = 0.0f;
+            else if (s > 1.0f) s = 1.0f;
             else if (s < -1.0f) s = -1.0f;
             int16_t v = (int16_t)(s * 32767.0f);
             if (fwrite(&v, sizeof v, 1, sink->fh) != 1) { rc = -1; break; }
