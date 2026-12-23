@@ -37,10 +37,16 @@ with a 0.7-1.5 MB voice and ~5 MB RAM, where Piper needs a ~60 MB voice and
 
 ## Provenance and licensing
 
-The inference runtimes (`snt_tts.c`, `snt_nano.c`, `snt_front_q8.c`,
-`snt_piperlite_q8.c`, kernels, headers) and the int8 voice blobs come from
-the sanoTTS project (https://github.com/ampixa/sanoTTS) and are
-MIT-licensed. The phoneme-id map is generated from the same project's
+The inference runtimes and voice blobs come from the sanoTTS project
+(https://github.com/ampixa/sanoTTS) and carry two licenses. Upstream's
+`LICENSE.MIT` covers the inference runtime listed there exhaustively:
+`snt_tts.c`, `snt_nano.c`, `snt_kernels_ref.c`, `snt_tiny.c`, their headers,
+the host and wasm ports, and generated `nano_q8_meta.h`. Everything else,
+including `snt_front_q8.c`, `snt_piperlite_q8.c` and the voice blobs, is
+GPL-3.0-or-later under the repository license. This plugin is AGPL-3.0, so
+both are compatible; the release ships binaries built from those sources,
+and their source is fetched from the pinned upstream commit named in
+`package-for-kobo.sh`. The phoneme-id map is generated from the same project's
 piper-phoneme-config.json (Piper/eSpeak conventions); the nano G2P's
 pronunciation data is misaki's us_gold/us_silver tables (Apache-2.0). The
 driver (`snt_server.c`) is written for this plugin. Phonemization at runtime
