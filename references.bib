@@ -206,3 +206,251 @@
       url={https://github.com/stradichenko/audiobook.koplugin/blob/master/dev/paradee/PLAN.md},
       note={Local plan document; ORT baseline RTF ~2.59 on ARMv7},
 }
+
+@misc{sanotts_sota,
+      title={SOTA: sanoTTS},
+      author={{audiobook.koplugin}},
+      year={2026},
+      url={https://github.com/stradichenko/audiobook.koplugin/blob/master/docs/SOTA_sanotts.md},
+      note={Local evaluation of upstream sanoTTS and the on-device TTS ecosystem, 2026-12-23},
+}
+
+@misc{snt_bench_results,
+      title={sanoTTS kernel benchmarks},
+      author={{audiobook.koplugin}},
+      year={2026},
+      url={https://github.com/stradichenko/audiobook.koplugin/blob/master/dev/snt-bench-RESULTS.md},
+      note={Device RTF matrix on the Libra Colour and the NEON and threading gates},
+}
+
+@misc{hojo_disposition,
+      title={Hojo TTS Light V2: disposition},
+      author={{audiobook.koplugin}},
+      year={2026},
+      url={https://github.com/stradichenko/audiobook.koplugin/blob/master/dev/hojo/DISPOSITION.md},
+      note={Why the Hojo TTS Light V2 candidate was not adopted},
+}
+
+@misc{tts_engine_comparison,
+      title={TTS engine comparison},
+      author={{audiobook.koplugin}},
+      year={2026},
+      url={https://github.com/stradichenko/audiobook.koplugin/blob/master/docs/TTS_ENGINE_COMPARISON.md},
+      note={Device RTF, footprint and listening judgement for every engine the plugin can drive, 2026-12-25},
+}
+
+@misc{chotu_results,
+      title={Chotu-TTS v0.3: ARMv7 feasibility probe results},
+      author={{audiobook.koplugin}},
+      year={2026},
+      url={https://github.com/stradichenko/audiobook.koplugin/blob/master/dev/chotu-probe/RESULTS.md},
+      note={Probe RTF 0.262 int8 and 0.34 fp32 on the MT8110, with the per-stage split},
+}
+
+@misc{chotu_port_status,
+      title={Chotu-TTS v0.3 port status},
+      author={{audiobook.koplugin}},
+      year={2026},
+      url={https://github.com/stradichenko/audiobook.koplugin/blob/master/dev/chotu-probe/PORT_STATUS.md},
+      note={M0 to M7 record: goldens, probe, exporter, predictor, vocoder, CLI and device RTF},
+}
+
+@misc{chotu2026card,
+      title={Chotu-TTS v0.3: a 792K-parameter duplex-streaming English TTS model},
+      author={KingNish},
+      year={2026},
+      url={https://huggingface.co/KingNish/Chotu-TTS-v0.3},
+      note={Apache-2.0; 792K params, 0.95 MB int8 ONNX, 24 kHz, mean UTMOS 4.35, 5 ms TTFA},
+}
+
+@misc{tinyvoca_card2026,
+      title={tiny-voca: a 4.5M-parameter two-voice English TTS model},
+      author={n4ze3m},
+      year={2026},
+      url={https://huggingface.co/n4ze3m/tiny-voca},
+      note={Apache-2.0; 4,537,291 params; 24 kHz; source-filter waveform head},
+}
+
+@misc{microvoca2026card,
+      title={micro-voca-english: a 2.29M-parameter eight-voice English TTS model},
+      author={oddadmix},
+      year={2026},
+      url={https://huggingface.co/oddadmix/micro-voca-english},
+      note={Apache-2.0; UTMOS 4.53; mean WER 0.70\% on the Open TTS Leaderboard sets, recomputed locally},
+}
+
+@misc{tinyvocaenglish2026card,
+      title={tiny-voca-english: a 4.54M-parameter English TTS model},
+      author={oddadmix},
+      year={2026},
+      url={https://huggingface.co/oddadmix/tiny-voca-english},
+      note={Apache-2.0; UTMOS 4.55; mean WER 0.66\%},
+}
+
+@misc{pockettts2026repo,
+      title={Pocket TTS: a lightweight CPU text-to-speech runtime},
+      author={{Kyutai}},
+      year={2026},
+      url={https://github.com/kyutai-labs/pocket-tts},
+      note={Weights CC-BY-4.0; English variants at 1.9M, 6.9M and 18.2M parameters including decoder; streaming},
+}
+
+@misc{pocketttsfastdec2026card,
+      title={pocket-tts-fastdec-2m: a causal convolutional replacement for the Mimi decoder},
+      author={fdemelo},
+      year={2026},
+      url={https://huggingface.co/fdemelo/pocket-tts-fastdec-2m},
+      note={CC-BY-4.0; 2.05M-parameter decoder; 4.8 s of audio in 3.9 s on a Raspberry Pi Zero W in ggml Q8\_0},
+}
+
+@misc{kokoro7m2026card,
+      title={Kokoro-7M-Distill: Kokoro-82M distilled to 7.48M parameters},
+      author={oddadmix},
+      year={2026},
+      url={https://huggingface.co/oddadmix/Kokoro-7M-Distill},
+      note={Apache-2.0; 7,477,702 params; 28.7 MB fp32; RTF 0.022 on four CPU threads},
+}
+
+@misc{nanoedgetts2026card,
+      title={nano-edge-tts: a 1.75M-parameter harmonic-plus-noise decoder for Kokoro-82M},
+      author={drmhse},
+      year={2026},
+      url={https://huggingface.co/drmhse/nano-edge-tts},
+      note={Apache-2.0; UTMOS 4.327 against Kokoro's 4.383; decoder RTF 0.0042},
+}
+
+@misc{inflectnano2026card,
+      title={Inflect-Nano-v2: fixed-voice English TTS under four million parameters},
+      author={owensong},
+      year={2026},
+      url={https://huggingface.co/owensong/Inflect-Nano-v2},
+      note={Apache-2.0; 3,966,721 deployable params; UTMOS 4.386; 10.72x real time on four CPU threads},
+}
+
+@misc{pivo2026card,
+      title={PiVo-1.4M: a complete two-voice English TTS stack in 1.4M parameters},
+      author={{Empero Research}},
+      year={2026},
+      url={https://huggingface.co/empero-ai/PiVo-1.4M},
+      note={Apache-2.0; FARGAN-derived vocoder; 16 kHz; UTMOS 4.33; mean WER 0.86\%},
+}
+
+@misc{pawp2026card,
+      title={PAWP-TTS 1.5M: compact bilingual English--Nepali streaming TTS},
+      author={Firoj Paudel},
+      year={2026},
+      url={https://huggingface.co/Firoj112/pawp-tts-1.5m},
+      note={CC-BY-4.0; 1.49M params; 24 kHz; mean WER 1.79\%, UTMOS 2.84 on the leaderboard sets},
+}
+
+@misc{phonon2026card,
+      title={phonon-31m English: on-device streaming text-to-speech},
+      author={{Gradium}},
+      year={2026},
+      url={https://huggingface.co/gradium/phonon-31m-en},
+      note={Apache-2.0; 31M params; 64.5 MB q8 GGUF; 24 kHz},
+}
+
+@misc{kittentts2nano2026card,
+      title={Kitten TTS 2 Nano: 17M parameters per language},
+      author={{KittenML}},
+      year={2026},
+      url={https://huggingface.co/KittenML/kitten-tts-2-nano},
+      note={Apache-2.0; 17.4 MB int8 and 8.8 MB int4 per language; eight languages; 24 kHz},
+}
+
+@misc{mossttsnano2026card,
+      title={MOSS-TTS-Nano: a 0.1B-parameter multilingual TTS model},
+      author={{OpenMOSS Team}},
+      year={2026},
+      url={https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M},
+      note={Apache-2.0; 100M params; CPU inference; arXiv 2603.18090},
+}
+
+@misc{openttsleaderboard2026,
+      title={Open TTS Leaderboard},
+      author={{Hugging Face Audio}},
+      year={2026},
+      url={https://huggingface.co/spaces/hf-audio/open_tts_leaderboard},
+      note={WER and UTMOS22 across Seed-TTS, CV3-Eval, MiniMax, Neyshekar, ZTTS2-Mini and Gradium sets},
+}
+
+@misc{rouard2025calm,
+      title={Continuous Audio Language Models},
+      author={Simon Rouard and Manu Orsini and Axel Roebel and Neil Zeghidour and Alexandre D{\'e}fossez},
+      year={2025},
+      eprint={2509.06926},
+      archivePrefix={arXiv},
+      primaryClass={cs.SD},
+      url={https://arxiv.org/abs/2509.06926},
+}
+
+@misc{paudel2026pawp,
+      title={PAWP-TTS: Phoneme-Aware Weight Programming for Compact Bilingual English-Nepali Speech Synthesis},
+      author={Firoj Paudel},
+      year={2026},
+      eprint={2611.29455},
+      archivePrefix={arXiv},
+      primaryClass={cs.CL},
+      url={https://arxiv.org/abs/2611.29455},
+}
+
+@misc{lee2026wand,
+      title={WAND: Windowed Attention and Knowledge Distillation for Efficient Autoregressive Text-to-Speech Models},
+      author={Hanna Lee and Tan Dat Nguyen and Jaehoon Kang and Kyuhong Shim},
+      year={2026},
+      eprint={2604.08558},
+      archivePrefix={arXiv},
+      primaryClass={cs.CL},
+      url={https://arxiv.org/abs/2604.08558},
+}
+
+@misc{nguyen2026spade,
+      title={SPADE: Structured Pruning and Adaptive Distillation for Efficient LLM-TTS},
+      author={Tan Dat Nguyen and Jaehun Kim and Ji-Hoon Kim and Shukjae Choi and others},
+      year={2025},
+      eprint={2509.20802},
+      archivePrefix={arXiv},
+      primaryClass={eess.AS},
+      url={https://arxiv.org/abs/2509.20802},
+}
+
+@misc{gupta2026blindspots,
+      title={Hearing's Blind Spots: Toward Perceptual Compute Allocation in Neural Text-to-Speech},
+      author={Aayush Gupta},
+      year={2026},
+      eprint={2610.14056},
+      archivePrefix={arXiv},
+      primaryClass={cs.SD},
+      url={https://arxiv.org/abs/2610.14056},
+}
+
+@misc{nathong2026pushing,
+      title={Pushing CPU Speech Synthesis to the Wall: Extreme Inference Tuning under Serverless Architecture and Billing},
+      author={Pakorn Nathong and Kunat Pipatanakul},
+      year={2026},
+      eprint={2610.00063},
+      archivePrefix={arXiv},
+      primaryClass={cs.DC},
+      url={https://arxiv.org/abs/2610.00063},
+}
+
+@misc{li2026m5tts,
+      title={M5-TTS: A Mini-Scale Multilingual and Multi-Dialect Text-to-Speech Language Model with Multi-Token Prediction},
+      author={Wenhao Li and Jingbin Hu and Shengming Ling and Xiaming Ren and others},
+      year={2026},
+      eprint={2611.10162},
+      archivePrefix={arXiv},
+      primaryClass={eess.AS},
+      url={https://arxiv.org/abs/2611.10162},
+}
+
+@misc{arata2026irodori,
+      title={Irodori-TTS v5 Technical Report},
+      author={Chihiro Arata},
+      year={2026},
+      eprint={2612.20156},
+      archivePrefix={arXiv},
+      primaryClass={cs.SD},
+      url={https://arxiv.org/abs/2612.20156},
+}

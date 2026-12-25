@@ -13,9 +13,13 @@ Terms are listed alphabetically. Each entry gives a one- or two-sentence definit
 
 **BYO weights**: bring-your-own-weights delivery, where the plugin ships only the runtime and the user downloads model data in-app, keeping restricted model licenses from attaching to the plugin's distribution. See [sanoTTS-jp provenance](sanotts-jp/PROVENANCE.md), [SOTA: sanoTTS](docs/SOTA_sanotts.md).
 
+**Dizione**: the permissively licensed phonemizer used by the tiny-voca family, combining a CMUdict-derived lexicon, a small neural grapheme-to-phoneme model, and text-normalization rules in about 5.3 MB of data; its phoneme inventory differs from the Piper IPA map. See [SOTA: small TTS](docs/SOTA_small-tts.md), [tiny-voca evaluation plan](dev/voca/PLAN.md).
+
 **DSP voice**: a sanoTTS voice whose decoder emits harmonic-plus-noise controls rather than a neural waveform, at roughly 104k to 110k parameters. See [Harmonic-plus-noise decoder](glossary.md), [SOTA: sanoTTS](docs/SOTA_sanotts.md).
 
 **Duration student**: the network that predicts per-phoneme frame counts in a distilled TTS model; its outputs drive both timing and the word-timing sidecar. See [sanoTTS engine](sanotts/README.md), [sanoTTS kernel benchmarks](dev/snt-bench-RESULTS.md).
+
+**Flow-matching TTS**: a generator that produces continuous audio latents by integrating a learned velocity field in a few steps instead of sampling a discrete codec; it buys quality and streaming latency at the cost of an iterative decode loop. See [SOTA: small TTS](docs/SOTA_small-tts.md), [SOTA: sanoTTS](docs/SOTA_sanotts.md).
 
 **Harmonic-plus-noise decoder**: a source-filter vocoder that synthesizes speech from a harmonic wavetable plus a noise component, controlled by 40 harmonic and 24 noise bands; cheaper than a neural decoder at equal intelligibility but less natural. See [SOTA: sanoTTS](docs/SOTA_sanotts.md), [sanoTTS-jp provenance](sanotts-jp/PROVENANCE.md).
 
@@ -34,5 +38,9 @@ Terms are listed alphabetically. Each entry gives a one- or two-sentence definit
 **sanoTTS**: Ampixa Labs' tiny neural TTS runtime and voice catalogue, the low-resource tier between Piper and espeak-ng in this plugin. See [sanoTTS engine](sanotts/README.md), [SOTA: sanoTTS](docs/SOTA_sanotts.md).
 
 **sanoTTS-jp**: the Japanese sibling project whose MIT runtime this plugin vendors while leaving the restricted weights and dictionary to the user. See [sanoTTS-jp provenance](sanotts-jp/PROVENANCE.md), [SOTA: sanoTTS](docs/SOTA_sanotts.md).
+
+**Source-filter synthesizer**: a waveform generator that shapes a pulse train at the predicted pitch and a noise source through a time-varying filter whose cepstrum is predicted once per frame, so no neural vocoder runs at audio rate; sanoTTS nano and the tiny-voca family both use one. See [SOTA: small TTS](docs/SOTA_small-tts.md), [SOTA: sanoTTS](docs/SOTA_sanotts.md).
+
+**UTMOS**: a learned mean-opinion-score predictor for speech naturalness, reported on a 1 to 5 scale; useful for ranking models but not a substitute for a listening test, and not comparable across different prediction pipelines. See [SOTA: small TTS](docs/SOTA_small-tts.md).
 
 **VITS**: the end-to-end TTS architecture (prior encoder, flow, decoder) that Piper and piperlite instantiate; its ONNX graph cannot be loaded by unrelated runtimes, which is why Kitten TTS was rejected. See [Paradee plan](dev/paradee/PLAN.md), [Piper benchmark](dev/benchmark/README.md).

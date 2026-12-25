@@ -13,6 +13,9 @@ This note maps the project's documentation by subject. The plugin itself is a KO
 
 - [sanoTTS engine](sanotts/README.md): the int8 neural tier, its four engines, local patches, punctuation handling and word-timing sidecar.
 - [SOTA: sanoTTS](docs/SOTA_sanotts.md): the 2026-12-23 evaluation of upstream sanoTTS, the DSP voice family, the license split and the port estimate.
+- [SOTA: small TTS](docs/SOTA_small-tts.md): the 2026-12-24 survey of the 0.3M to 8M parameter class against sanoTTS, Chotu and espeak-ng, including the leaderboard comparison and the license position.
+- [tiny-voca evaluation plan](dev/voca/PLAN.md): the port and device benchmark plan for the tiny-voca family against kristin and Chotu.
+- [Chotu kernel optimization](dev/chotu-probe/OPTIMIZATION.md): the ranked plan to take Chotu from 0.34 to 0.2 RTF by vectorizing attention and pipelining the predictor against the vocoder.
 - [sanoTTS kernel benchmarks](dev/snt-bench-RESULTS.md): device RTF matrix on the Libra Colour, NEON and threading gates, and the finding that amy is not real-time on ARMv7.
 - [sanoTTS-jp provenance](sanotts-jp/PROVENANCE.md): the vendored Japanese core, its pinned commit and the files deliberately not bundled.
 - [sanoTTS G2P gate corpora](dev/snt-g2p-corpus.md): provenance of the English, French and OOV corpora behind the lexicon G2P gates.
