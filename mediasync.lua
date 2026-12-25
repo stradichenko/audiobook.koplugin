@@ -1391,8 +1391,24 @@ function MediaSync:_releaseMiniBarSpace()
     end
 end
 
+--- Page the reader is looking at right now.  Only meaningful for embedded
+--- narration, where the view follows the audio; nil elsewhere.
+local function narrationPage(sync)
+    local ui = sync.plugin and sync.plugin.ui
+    local doc = ui and ui.document
+    if not (sync.overlay_mode and doc) then return nil end
+    local ok, pg = pcall(function()
+        return doc:getPageFromXPointer(doc:getXPointer())
+    end)
+    if ok and type(pg) == "number" then return pg end
+    return ui.view and ui.view.state and ui.view.state.page
+end
+
 function MediaSync:pause(auto)
     if self.state ~= self.STATE.PLAYING then return end
+    -- Remember the page the listener paused on: a resume after the reader
+    -- moved to another page starts from that page instead of the old mark.
+    self._paused_reader_page = narrationPage(self)
     -- Snapshot position before flipping state so a later STOPPED→play restart
     -- (or Android seek-restart) continues from here, not the original start.
     -- Android only: the other backends compute position as elapsed play time
@@ -1486,6 +1502,18 @@ function MediaSync:resume(auto)
     end
     self._user_paused = false
     self._auto_paused_by_overlay = false
+    -- The reader moved to another page while paused: start embedded
+    -- narration from the visible page instead of resuming the old mark.
+    -- A page start is the choice, so it skips the resume prompt.
+    if not auto and self.overlay_mode and self._paused_reader_page and self.plugin then
+        local page = narrationPage(self)
+        if page and page ~= self._paused_reader_page then
+            self._paused_reader_page = nil
+            logger.warn("MediaSync: page changed while paused; starting from page", page)
+            self.plugin:startMediaPlayback({ from_page = true })
+            return
+        end
+    end
     -- Resume on the SMIL timeline pause mark (optionally rewound by the
     -- configured auto-rewind-on-resume amount) before starting audio.
     -- The _seek_offset/_paused_position writes are Android only for the same

@@ -514,6 +514,12 @@ end
 function Audiobook:onDispatcherRegisterActions()
     local ok, Dispatcher = pcall(require, "dispatcher")
     if not ok then return end
+    Dispatcher:registerAction("audiobook_toggle_embedded", {
+        category = "none",
+        event = "AudiobookToggleEmbedded",
+        title = _("Toggle embedded narration"),
+        reader = true,
+    })
     Dispatcher:registerAction("audiobook_toggle", {
         category = "none",
         event = "AudiobookToggle",
@@ -1845,7 +1851,8 @@ function Audiobook:_audioOutputReady()
     return true
 end
 
-function Audiobook:startMediaPlayback()
+function Audiobook:startMediaPlayback(opts)
+    opts = opts or {}
     if not self._init_ok or not self.media_sync then
         self:_showInitError()
         return
@@ -1855,7 +1862,7 @@ function Audiobook:startMediaPlayback()
     local doc_path = self.ui and self.ui.document and (self.ui.document.file_path or self.ui.document.file)
     if doc_path then
         -- Reader mode: keep existing auto-detection behavior.
-        self:_startMediaPlaybackForDocument(doc_path)
+        self:_startMediaPlaybackForDocument(doc_path, opts)
         return
     end
 
@@ -1871,10 +1878,19 @@ function Audiobook:startMediaPlayback()
     })
 end
 
-function Audiobook:_startMediaPlaybackForDocument(doc_path)
+function Audiobook:_startMediaPlaybackForDocument(doc_path, opts)
+    opts = opts or {}
     -- Try SMIL Media Overlays first
     if self:_hasMediaOverlays() then
-        self:_startSmilPlayback(doc_path, nil, true)
+        -- A new start ends any manual browsing-away state, or the highlight
+        -- stays frozen for the whole new session.
+        self._readaloud_browsing_away = false
+        pcall(function() self:_hideReturnToReadAloudButton() end)
+        -- from_page: start at the visible page without the resume prompt
+        -- (the embedded-narration gesture, and a resume after the reader
+        -- turned pages while paused).  Otherwise offer to continue from the
+        -- saved listening position.
+        self:_startSmilPlayback(doc_path, nil, not opts.from_page)
         return
     end
 
@@ -2563,7 +2579,11 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
             if base and parser._chapter_titles then
                 chapter_title = parser._chapter_titles[base]
             end
-            self:_saveAlignedPosition(doc_path, chosen_entry.audio_path, chosen_entry.start_time, chapter_title)
+            -- Arming the bar on book open must not overwrite the saved
+            -- listening position: only a real start records a new one.
+            if not opts.prepare_only then
+                self:_saveAlignedPosition(doc_path, chosen_entry.audio_path, chosen_entry.start_time, chapter_title)
+            end
         else
             -- Map the current crengine DocFragment index through the spine to a
             -- content document, then to that document's first timing entry
@@ -2589,6 +2609,15 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
                 "frag_idx=", frag_idx, "#spine=", #spine,
                 "start_file=", start_file and start_file:match("([^/]+)$") or "nil",
                 "start_time=", start_time)
+            if not start_file then
+                -- Nothing narrated here and nothing after it in the spine:
+                -- starting at 0:00 would be a surprise, so say why.
+                UIManager:show(InfoMessage:new{
+                    text = _("No narration located on this page. Select a sentence and choose Play aligned audiobook from here."),
+                    timeout = 5,
+                })
+                return
+            end
         end
 
         if not opts.prepare_only then
@@ -2634,7 +2663,11 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
         end
         -- Jump the book view straight to the chosen SMIL entry (by fragment),
         -- not a page-by-page crawl and not a fragile start_time lookup.
-        if started and self.media_sync.overlay_mode then
+        -- Arming the bar on book open is silent preparation: keep the page
+        -- the reader opened on and only paint the armed time.
+        if started and opts.prepare_only then
+            pcall(function() self.media_sync:_refreshPlaybackTimeUi() end)
+        elseif started and self.media_sync.overlay_mode then
             logger.warn("Audiobook: navigating view to entry",
                 chosen_entry and chosen_entry.fragment_id, "t=", start_position)
             local ok_nav, nav_err = pcall(function()
@@ -2646,9 +2679,6 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
             end)
             if not ok_nav then
                 logger.warn("Audiobook: navigate to entry error:", nav_err)
-            end
-            if opts.prepare_only then
-                pcall(function() self.media_sync:_refreshPlaybackTimeUi() end)
             end
             -- Extra seek after start: some Kindle backends ignore #t= on the
             -- first play(); seekToTime restarts at the correct clip time.
@@ -4333,6 +4363,30 @@ function Audiobook:peekNextPageText()
 end
 
 -- Event handlers
+--- Gesture action for embedded narration only: play/pause the EPUB's own
+--- audio without ever falling back to text-to-speech.  Starting from a
+--- stopped session begins at the visible page, so a reader who scrolled
+--- ahead listens from where they are.
+function Audiobook:onAudiobookToggleEmbedded()
+    if not self._init_ok or not self.media_sync then self:_showInitError(); return true end
+    local sync = self.media_sync
+    if sync.overlay_mode and sync:isPlaying() then
+        self:pauseReadAlong()
+    elseif sync.overlay_mode and sync:isPaused() then
+        self:resumeReadAlong()
+    elseif sync.state == sync.STATE.STOPPED and self.ui and self.ui.document then
+        if self:_hasMediaOverlays() then
+            self:startMediaPlayback({ from_page = true })
+        else
+            UIManager:show(InfoMessage:new{
+                text = _("Open an EPUB with embedded narration."),
+                timeout = 3,
+            })
+        end
+    end
+    return true
+end
+
 function Audiobook:onAudiobookToggle()
     if not self._init_ok then self:_showInitError(); return true end
     -- When media playback is active (no document needed), toggle that
