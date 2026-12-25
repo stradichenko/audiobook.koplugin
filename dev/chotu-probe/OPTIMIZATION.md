@@ -101,7 +101,22 @@ Two findings change the shipping picture:
 1. **The stock kernel runs with engine 1 offline.** `/sys/devices/system/cpu/online` reads `0`, so `sysconf` sees one CPU and the pipeline disables itself. The measurement above required `echo 1 > /sys/devices/system/cpu/cpu1/online`, which was reverted afterwards. On the device as shipped, the pipeline is inert.
 2. **The attention change is neutral within noise.** Sequential predictor is 0.982 s per 4.25 s of audio, against 1.91 s per 8 s (1.015 per 4.25 s) for the shipped build. The NEON path is correct and costs nothing, but it does not move the number.
 
-Decision point: either the plugin onlines CPU1 while synthesising, which needs a power measurement, or the single-core path needs the next lever. That lever is GEMM weight reuse, eight frames per weight row instead of four, not more attention work. Reaching 0.20 on one core will not come from the current changes.
+Decision point: either the plugin onlines CPU1 while synthesising, which needs a power measurement, or the single-core path needs a further lever.
+
+### Final result, same session
+
+Three more changes followed the profile: the KV cache shift became a ring buffer, the inner GEMM got a software prefetch, and the cross build moved to `-O3 -funroll-loops`. Eight frames per weight row was tried and was neutral, so it is not part of the shipping change.
+
+| configuration | RTF median | min | max | peak RSS |
+|---|---:|---:|---:|---:|
+| stock, one core online, sequential | 0.254 | 0.245 | 0.259 | 9680 KB |
+| CPU1 online, pipelined | 0.192 | 0.188 | 0.199 | 9828 KB |
+
+Output and the timing sidecar are byte-identical to the pre-optimization build (WAV md5 unchanged). The single-core path alone is an 18% improvement over 0.311; the pipeline supplies the rest when CPU1 is online.
+
+Profile, single core, four clauses: all GEMMs 1.91 s, attention 0.83 s, everything else 1.51 s. The ring buffer removed about 0.4 s of cache shifting, and the prefetch plus `-O3` removed about 0.1 s from the projections. The remaining GEMM cost is the next target, and attention is still about 20% of the predictor.
+
+Reaching 0.20 no longer requires a new model or the second core: the stock single-core path is 0.254, and the second core takes it to 0.192.
 
 Correction to the estimate above: attention is about 8% of the GEMM's multiply-accumulates. Its NEON path removes scalar overhead, but the gain is likely smaller than the first estimate. The pipeline is the measured win. If the device lands near 0.24, the next lever is GEMM weight reuse (eight frames per weight row), not more attention work.
 

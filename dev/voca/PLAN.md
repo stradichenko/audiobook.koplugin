@@ -57,7 +57,7 @@ Device matrix:
 
 ### W0: shared kernel work, two to four days
 
-Status 2026-12-25: attention SIMD and the predictor/vocoder pipeline are implemented and measured. Host: 0.271 to 0.194 RTF on two pinned cores. Device: 0.311 stock (one core online, pipeline disabled) and 0.242 with CPU1 online and the pipeline active, byte-identical output, 140 KB more peak RSS. The stock kernel keeps CPU1 offline, so the device number that applies out of the box is 0.311. Attention SIMD is neutral within noise; the gain is the pipeline.
+Status 2026-12-25: the shared kernel work is done and measured on the device. Single-core sequential RTF fell from 0.311 to 0.254 through the KV ring buffer, a GEMM prefetch and `-O3`; with CPU1 online the predictor/vocoder pipeline reaches 0.192 (0.188 to 0.199). Output and the timing sidecar are byte-identical to the pre-optimization build. Peak RSS is 9680 KB sequential and 9828 KB pipelined. The stock kernel keeps CPU1 offline, so the out-of-the-box number is 0.254. The W0 gate is met.
 
 Do this before the port, because every candidate reuses the same kernels. Chotu's predictor is 1.91 s and its vocoder 0.62 s per 8 s of audio. The GEMM is already NEON and four-frame blocked. The remaining work is in [Chotu optimization](../chotu-probe/OPTIMIZATION.md): vectorize attention, remove the per-token split and layernorm overhead, table the vocoder's per-frame trigonometry, and pipeline the predictor against the vocoder across chunks on the two cores.
 

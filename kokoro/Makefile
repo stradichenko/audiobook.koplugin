@@ -18,11 +18,25 @@ G2P = ../sanotts/nano_lex_g2p.c ../sanotts/nano_lex_tables.c
 ENGINE_SRC = $(SRC) src/kok_g2p.c $(G2P)
 BUILD = build
 
-all: $(BUILD)/text_golden_test $(BUILD)/kok_tts
+all: $(BUILD)/text_golden_test $(BUILD)/kok_tts $(BUILD)/chotu_pred_gate $(BUILD)/chotu_tts $(BUILD)/chotu_server
 
 $(BUILD)/kok_tts: src/kok_tts.c $(SRC) include/*.h ../sanotts/nano_lex_g2p.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -I../sanotts -o $@ src/kok_tts.c $(ENGINE_SRC) $(LDLIBS)
+
+# Chotu-TTS v0.3 predictor: gated against kokoro/goldens/chotu-v03
+CHOTU_SRC = src/chotu_pred.c src/chotu_voc.c src/chotu_meta.c src/kok_fft.c
+$(BUILD)/chotu_pred_gate: test/chotu_pred_gate.c $(CHOTU_SRC) include/chotu_pred.h include/chotu_voc.h include/chotu_meta.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -o $@ test/chotu_pred_gate.c $(CHOTU_SRC) $(LDLIBS)
+
+$(BUILD)/chotu_tts: src/chotu_tts.c $(CHOTU_SRC) ../sanotts/nano_lex_g2p.c ../sanotts/nano_lex_tables.c include/*.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -I../sanotts -o $@ src/chotu_tts.c $(CHOTU_SRC) ../sanotts/nano_lex_g2p.c ../sanotts/nano_lex_tables.c $(LDLIBS)
+
+$(BUILD)/chotu_server: src/chotu_server.c $(CHOTU_SRC) ../sanotts/nano_lex_g2p.c ../sanotts/nano_lex_tables.c include/*.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -pthread -I../sanotts -o $@ src/chotu_server.c $(CHOTU_SRC) ../sanotts/nano_lex_g2p.c ../sanotts/nano_lex_tables.c $(LDLIBS)
 
 $(BUILD)/text_golden_test: test/text_golden_test.c $(SRC) include/*.h ../sanotts/nano_lex_g2p.h
 	@mkdir -p $(BUILD)
