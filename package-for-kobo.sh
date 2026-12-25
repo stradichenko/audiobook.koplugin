@@ -21,6 +21,11 @@ PIPER_DEST="$PLUGIN_DEST/piper"
 WITH_PIPER=false
 WITH_SANOTTS=true
 WITH_SANOTTS_JP=true
+# Chotu-TTS ships by default: on the reading ear it is the best-sounding
+# engine in the bundle, at RTF ~0.34 and 6.8 MB on disk (see
+# docs/TTS_ENGINE_COMPARISON.md).  It is a selectable backend, never forced:
+# the plugin keeps selecting whatever the user last chose.
+WITH_CHOTU=true
 PIPER_VOICE="en_US-danny-low"
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -39,6 +44,12 @@ while [[ $# -gt 0 ]]; do
         --with-sanotts-jp)
             WITH_SANOTTS_JP=true
             shift
+            ;;
+        --with-chotu)
+            WITH_CHOTU=true
+            ;;
+        --no-chotu)
+            WITH_CHOTU=false
             ;;
         --no-sanotts-jp)
             WITH_SANOTTS_JP=false
@@ -66,7 +77,7 @@ rm -rf "$BUNDLE_DIR"
 mkdir -p "$ESPEAK_DEST/bin" "$ESPEAK_DEST/lib" "$ESPEAK_DEST/share/espeak-ng-data/lang/gmw" "$ESPEAK_DEST/share/espeak-ng-data/voices"
 
 # Plugin Lua files first
-for f in absbrowse.lua abscache.lua absclient.lua abssync.lua androidmediasession.lua androidplayer.lua androidtts.lua audiobook_gettext.lua audiobookplayer.lua benchmarkrunner.lua btmanager.lua btmediacontrol.lua btui.lua bugreport.lua debuglog.lua downloader.lua epubmediaoverlay.lua highlightmanager.lua m4bparser.lua audioout.lua main.lua mediaaligner.lua mediaengine.lua mediasync.lua menubuilder.lua _meta.lua piperqueue.lua sessionrecorder.lua synccontroller.lua textparser.lua transcoder.lua ttsengine.lua updater.lua utils.lua wavutils.lua; do
+for f in absbrowse.lua abscache.lua absclient.lua abssync.lua androidmediasession.lua androidplayer.lua androidtts.lua audiobook_gettext.lua audiobookplayer.lua benchmarkrunner.lua btmanager.lua btmediacontrol.lua btui.lua bugreport.lua chotucpu.lua debuglog.lua downloader.lua epubmediaoverlay.lua highlightmanager.lua m4bparser.lua audioout.lua main.lua mediaaligner.lua mediaengine.lua mediasync.lua menubuilder.lua _meta.lua piperqueue.lua sessionrecorder.lua synccontroller.lua textparser.lua transcoder.lua ttsengine.lua updater.lua utils.lua wavutils.lua; do
     if [ -f "$SCRIPT_DIR/$f" ]; then
         cp "$SCRIPT_DIR/$f" "$PLUGIN_DEST/"
     fi
@@ -321,6 +332,50 @@ if [ "$WITH_SANOTTS" = true ]; then
     fi
 else
     echo "Skipping sanoTTS (--no-sanotts)"
+fi
+
+# ── Chotu-TTS engine (fp32 neural, 8 voices) ─────────────────────────
+# The runtime is built here; the model blob is exported from the pinned
+# ONNX checkpoint at package time, so adopting a future upstream revision is
+# one command.  The voice vectors are 896 bytes each.
+echo ""
+echo "=== Bundling Chotu-TTS engine ==="
+if [ "$WITH_CHOTU" = true ]; then
+    CHOTU_DEST="$PLUGIN_DEST/chotu"
+    CHOTU_ONNX_URL="https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/chotu_tts_v0_3_fp32.onnx"
+    CHOTU_CFG_URL="https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/config.json"
+    CHOTU_CACHE="${CHOTU_CACHE:-$SCRIPT_DIR/chotu}"
+    mkdir -p "$CHOTU_CACHE"
+    if [ ! -f "$CHOTU_CACHE/chotu_tts_v0_3_fp32.onnx" ]; then
+        echo "Downloading the pinned Chotu-TTS v0.3 fp32 checkpoint (3.7 MB)..."
+        curl -sL --max-time 300 -o "$CHOTU_CACHE/chotu_tts_v0_3_fp32.onnx" "$CHOTU_ONNX_URL"
+        curl -sL --max-time 60 -o "$CHOTU_CACHE/config.json" "$CHOTU_CFG_URL"
+    fi
+    echo "Exporting the model blob..."
+    kokoro/tools/py.sh kokoro/tools/export_chotu_blobs.py \
+        --onnx "$CHOTU_CACHE/chotu_tts_v0_3_fp32.onnx" \
+        --config "$CHOTU_CACHE/config.json" \
+        --out "$CHOTU_CACHE/blobs" --verify
+    echo "Cross-compiling chotu_server (static musl, armv7hf)..."
+    CHOTU_OUT=$(nix-build "$SCRIPT_DIR/dev/chotu-probe/cross-build-chotu-tts.nix" --no-out-link)
+    if [ -f "$CHOTU_OUT/bin/chotu_tts" ]; then
+        mkdir -p "$CHOTU_DEST/voices"
+        cp "$CHOTU_CACHE/blobs/chotu_model.bin" "$CHOTU_DEST/chotu_model.bin"
+        # The server and the CLI are the same sources with different mains;
+        # the server is what the plugin drives.
+        cp "$CHOTU_OUT/bin/chotu_tts" "$CHOTU_DEST/chotu_tts"
+        cp "$CHOTU_OUT/bin/chotu_server" "$CHOTU_DEST/chotu_server"
+        for v in af_heart am_michael bf_emma bm_lewis; do
+            curl -sL --max-time 60 -o "$CHOTU_DEST/voices/$v.bin" \
+                "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/main/voices/$v.bin"
+        done
+        echo "Bundled Chotu-TTS (model 3.7 MB + 4 voice vectors)"
+    else
+        echo "ERROR: Chotu-TTS build produced no binary" >&2
+        exit 1
+    fi
+else
+    echo "Skipping Chotu-TTS (--no-chotu)"
 fi
 
 # ── sanoTTS-jp engine (Japanese, bring-your-own-weights) ─────────────

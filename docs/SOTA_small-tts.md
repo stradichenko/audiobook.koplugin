@@ -125,7 +125,7 @@ The port and measurement sequence lives in [tiny-voca evaluation plan](../dev/vo
 
 ## Recommendations
 
-1. **Optimize the shared kernels before adding a model.** The shared kernel work is done and measured. Single-core RTF on the Libra fell from 0.311 to 0.254 through a KV ring buffer, a GEMM prefetch and `-O3`; with CPU1 online the predictor/vocoder pipeline reaches 0.192. Output is byte-identical to the pre-optimization build. The stock kernel leaves CPU1 offline, so the out-of-the-box number is 0.254. Plan, profile and measurements in [Chotu optimization](../dev/chotu-probe/OPTIMIZATION.md).[^5][^17]
+1. **Optimize the shared kernels before adding a model.** The shared kernel work is done and measured. Single-core RTF on the Libra fell from 0.311 to 0.254 through a KV ring buffer, a GEMM prefetch and `-O3`; with CPU1 online the predictor/vocoder pipeline reaches 0.192. Output is byte-identical to the pre-optimization build. The stock kernel leaves CPU1 offline, so the out-of-the-box number is 0.254; the dual-core path is a Chotu setting that defaults off. Plan, profile and measurements in [Chotu optimization](../dev/chotu-probe/OPTIMIZATION.md).[^5][^17]
 
 2. **Benchmark micro-voca-english first.** It is public, Apache-2.0, has eight voices and published leaderboard-derived numbers, and it is the smallest verifiable model that beats Chotu on naturalness.[^1] Gates: desktop UTMOS at least 4.45 and WER at most 1.0%, then a C port with device RTF at most 0.7 and no buffer underrun on the tier that receives it.
 

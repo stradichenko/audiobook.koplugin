@@ -18,6 +18,7 @@ local logger = require("logger")
 -- Shared utility module
 local _dir = debug.getinfo(1, "S").source:match("^@(.*/)[^/]*$") or "./"
 local Utils = dofile(_dir .. "utils.lua")
+local ChotuCpu = dofile(_dir .. "chotucpu.lua")
 
 local MenuBuilder = {}
 
@@ -437,6 +438,18 @@ function MenuBuilder.buildVoiceSettingsMenu(plugin)
             end,
             sub_item_table_func = function()
                 return MenuBuilder.buildSanottsVoiceMenu(plugin)
+            end,
+        })
+    elseif plugin.tts_engine.backend == plugin.tts_engine.BACKENDS.CHOTU then
+        table.insert(menu, {
+            text_func = function()
+                local name = plugin.tts_engine.chotu_voice_name or "af_heart"
+                local v = plugin.tts_engine.chotu_voices
+                    and plugin.tts_engine.chotu_voices[name]
+                return T(_("Voice: %1"), v and v.label or name)
+            end,
+            sub_item_table_func = function()
+                return MenuBuilder.buildChotuVoiceMenu(plugin)
             end,
         })
     elseif plugin.tts_engine.backend == plugin.tts_engine.BACKENDS.SANOTTS_JP then
@@ -971,6 +984,14 @@ function MenuBuilder.buildEngineSelectMenu(plugin)
         })
     end
 
+    -- Chotu-TTS: bundled fp32 neural engine (3.7 MB model, 896-byte voices)
+    if engine.chotu_server then
+        table.insert(available, {
+            id = engine.BACKENDS.CHOTU,
+            label = _("Chotu-TTS (neural, 8 voices)"),
+        })
+    end
+
     -- sanoTTS-jp: Japanese, bring-your-own-weights.  Selectable only once
     -- the weights and dictionary are downloaded (getSntJpStatus().complete).
     if engine:getSntJpStatus().complete then
@@ -1112,6 +1133,60 @@ Lists the bundled voices whose blobs actually shipped (amy: piperlite int8
 quality voice; kristin: R7 int8 light voice).  Switching drops the running
 server so the next utterance starts with the new flags.
 --]]
+--[[--
+Voice menu for the Chotu-TTS backend: one entry per shipped voice vector.
+The voice vector carries the timbre, so switching is a file swap with no
+model reload and no download.
+--]]
+function MenuBuilder.buildChotuVoiceMenu(plugin)
+    local menu = {}
+    local voices = plugin.tts_engine.chotu_voices or {}
+    local names = {}
+    for name in pairs(voices) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do
+        table.insert(menu, {
+            text = voices[name].label or name,
+            checked_func = function()
+                return plugin.tts_engine.chotu_voice_name == name
+            end,
+            callback = function()
+                plugin.tts_engine:setChotuVoice(name)
+            end,
+        })
+    end
+    if #menu == 0 then
+        table.insert(menu, { text = _("No Chotu-TTS voices found"), enabled = false })
+    end
+    -- The stock kernel leaves CPU1 offline. With it online the server runs
+    -- its predictor and vocoder as a pipeline: 0.192 RTF against 0.254 on
+    -- one core on a Libra Colour. Battery cost, so it defaults off.
+    if ChotuCpu.canToggle() then
+        table.insert(menu, {
+            text = _("Use both CPU cores (faster, more battery)"),
+            checked_func = function()
+                return plugin:getSetting("chotu_dual_core", false) == true
+            end,
+            callback = function()
+                local on = plugin:getSetting("chotu_dual_core", false) == true
+                plugin:setSetting("chotu_dual_core", not on)
+                if on then ChotuCpu.release() end
+                local pq = plugin.tts_engine and plugin.tts_engine._piper
+                if pq and pq.stopServers then pq:stopServers() end
+            end,
+            help_text = _(
+                "Keeps CPU1 online while Chotu-TTS synthesises, so the "
+                .. "predictor and the vocoder run on different cores. "
+                .. "Measured 0.19 RTF against 0.25 on one core on a Libra "
+                .. "Colour. Sampling showed about 30 mA more while it works, "
+                .. "but it finishes a quarter sooner, so the energy per "
+                .. "sentence is roughly unchanged. Off by default. Applies "
+                .. "from the next server start."),
+        })
+    end
+    return menu
+end
+
 function MenuBuilder.buildSanottsVoiceMenu(plugin)
     local menu = {}
     local voices = plugin.tts_engine:listSanottsVoices()

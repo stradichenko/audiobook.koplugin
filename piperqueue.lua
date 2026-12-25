@@ -20,6 +20,7 @@ local _ = require("audiobook_gettext")
 
 local _utils_dir = debug.getinfo(1, "S").source:match("^@(.*/)[^/]*$") or "./"
 local WavUtils = dofile(_utils_dir .. "wavutils.lua")
+local ChotuCpu = dofile(_utils_dir .. "chotucpu.lua")
 local T = require("ffi/util").template
 
 -- ── Constants ────────────────────────────────────────────────────────
@@ -64,6 +65,9 @@ local function _neural_label(engine)
                  or engine.backend == engine.BACKENDS.SANOTTS_JP) then
         return _("sanoTTS")
     end
+    if engine and engine.BACKENDS and engine.backend == engine.BACKENDS.CHOTU then
+        return _("Chotu-TTS")
+    end
     return _("Piper")
 end
 local BATCH_SIZE    = _cpu_cores == 1 and 3 or 1  -- batch more on single-core
@@ -80,6 +84,13 @@ local MAX_PIPELINE_DEPTH = _cpu_cores == 1 and 1 or 2
 -- switch are still reaped.
 local function _pool_count(engine)
     if engine and engine.backend == engine.BACKENDS.SANOTTS then
+        return 1
+    end
+    -- Chotu-TTS uses one server: with CPU1 online it runs the predictor and
+    -- vocoder as a pipeline across both cores, and with CPU1 offline two
+    -- servers would only fight for the same core. This matches every device
+    -- measurement in dev/chotu-probe.
+    if engine and engine.backend == engine.BACKENDS.CHOTU then
         return 1
     end
     return SERVER_COUNT
@@ -453,6 +464,12 @@ function PiperQueue:buildBaseCommand(forced_backend)
             espeak_bin, espeak_data, loader_flag, engine_args,
             g2p_flag, espeak_voice_flag, phoneme_flag)
     end
+    -- Chotu-TTS: a static self-contained server with its own JSON-line
+    -- protocol (same shape as snt_server) and no espeak or loader prefix.
+    if base_backend == engine.BACKENDS.CHOTU and engine.chotu_server then
+        return string.format('nice -n 19 "%s" --model "%s" --voice "%s" --chunk 16',
+            engine.chotu_server, engine.chotu_model, engine.chotu_voice)
+    end
     local piper_bin = engine.piper_cmd or engine.backend_cmd or "piper"
     local model_flag = ""
     local model_path = self:_resolvePiperModel()
@@ -535,8 +552,10 @@ function PiperQueue:buildCommand(text, audio_file)
     local tf = io.open(text_file, "w")
     local cmd
     if engine.backend == engine.BACKENDS.SANOTTS
-        or engine.backend == engine.BACKENDS.SANOTTS_JP then
-        -- snt_server / snt_jp_server read one JSON line per utterance from
+        or engine.backend == engine.BACKENDS.SANOTTS_JP
+        or engine.backend == engine.BACKENDS.CHOTU then
+        -- snt_server / snt_jp_server / chotu_server read one JSON line per
+        -- utterance from
         -- stdin and write the WAV at the path given inside the line.
         if tf then
             tf:write(self:_buildJsonLine(text, audio_file))
@@ -617,7 +636,8 @@ function PiperQueue:startServers()
     local engine = self.engine
     local mem_available_kb = 0
     if engine.backend ~= engine.BACKENDS.SANOTTS
-        and engine.backend ~= engine.BACKENDS.SANOTTS_JP then
+        and engine.backend ~= engine.BACKENDS.SANOTTS_JP
+        and engine.backend ~= engine.BACKENDS.CHOTU then
         local mf = io.open("/proc/meminfo", "r")
         if mf then
             for line in mf:lines() do
@@ -680,6 +700,14 @@ function PiperQueue:startServers()
             fifo, fifo, fifo, fifo, fifo))
     end
     os.execute("usleep 200000")
+
+    -- Chotu-TTS only: optionally bring CPU1 online for the predictor/vocoder
+    -- pipeline. Off by default (battery); the menu entry sets it. The server
+    -- reads the core count at startup, so this must precede the launch.
+    if engine.backend == engine.BACKENDS.CHOTU
+        and engine.plugin and engine.plugin:getSetting("chotu_dual_core", false) then
+        ChotuCpu.acquire(true)
+    end
 
     local base_cmd = self:buildBaseCommand()
 
@@ -872,6 +900,8 @@ function PiperQueue:stopServers()
             rescued = rescued + 1
         end
     end
+    -- Restore CPU1 only if this queue brought it online.
+    ChotuCpu.release()
     logger.warn("PiperQueue: Servers stopped, rescued", rescued, "pending entries")
 end
 

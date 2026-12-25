@@ -118,6 +118,12 @@ Profile, single core, four clauses: all GEMMs 1.91 s, attention 0.83 s, everythi
 
 Reaching 0.20 no longer requires a new model or the second core: the stock single-core path is 0.254, and the second core takes it to 0.192.
 
+### The setting and its power cost
+
+The second-core path ships behind a Chotu voice-menu setting, "Use both CPU cores (faster, more battery)", default off. When it is on, the queue brings CPU1 online before the server spawns and restores it when the servers stop; it never takes offline a core it did not bring online. The queue also runs one Chotu server, which is the shape every measurement here used.
+
+A 20 s sample on the unplugged Libra, with the gauge's 26 mA steps: idle about -89 mA, synthesising on one core about -164 mA, synthesising with CPU1 online and the pipeline about -197 mA. The pipeline finishes a clause in 0.90 s against 1.19 s, so the energy per clause is roughly a wash, about 0.78 J on one core against 0.71 J on two. The gauge resolution is too coarse for a precise claim, and the default stays off.
+
 Correction to the estimate above: attention is about 8% of the GEMM's multiply-accumulates. Its NEON path removes scalar overhead, but the gain is likely smaller than the first estimate. The pipeline is the measured win. If the device lands near 0.24, the next lever is GEMM weight reuse (eight frames per weight row), not more attention work.
 
 Open item: the gate's `dec_in` comparison fails from call 1 while `pred` and `audio`, which are derived from the same buffer, pass. The likely cause is a speaker-term convention between the golden node and the port's buffer; the functional gates are clean.
