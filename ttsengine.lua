@@ -71,6 +71,7 @@ local TTSEngine = {
         PIPER = "piper",
         SANOTTS = "sanotts",
         SANOTTS_JP = "sanotts-jp",
+        CHOTU = "chotu",
         KINDLE_NATIVE = "kindle-native",
         NATIVE = "platform-native",
     },
@@ -145,6 +146,12 @@ function TTSEngine:new(o)
     -- with the plugin; the weights + dictionary blobs are user downloads
     -- (see downloader:downloadSntJpVoice).  All three must exist for the
     -- backend to be selectable.
+    -- Chotu-TTS state: the server, model blob and voice vector all ship with
+    -- the plugin, so detection is just "do the three files exist".
+    o.chotu_server = o.chotu_server or nil
+    o.chotu_model = o.chotu_model or nil
+    o.chotu_voice = o.chotu_voice or nil
+    o.chotu_voice_name = o.chotu_voice_name or nil
     o.snt_jp_server = o.snt_jp_server or nil
     o.snt_jp_weights = o.snt_jp_weights or nil
     o.snt_jp_dict = o.snt_jp_dict or nil
@@ -443,6 +450,48 @@ function TTSEngine:detectBackend()
         else
             logger.warn("TTSEngine: bundled sanoTTS not found at", sanotts_server)
         end
+        -- Chotu-TTS: a 3.7 MB fp32 model plus a 896-byte voice vector, run by
+        -- a self-contained static binary (no espeak, no loader, no model
+        -- directory).  Detection is the three files existing; the voice
+        -- vector carries the timbre, the name only selects which file.
+        local chotu_dir = plugin_dir .. "/chotu"
+        local chotu_server = chotu_dir .. "/chotu_server"
+        local found_chotu = false
+        if ensureBinary(chotu_server) and binaryRunsOnHost(chotu_server) then
+            self.chotu_voices = {}
+            local voice_defs = {
+                { name = "af_heart", label = "Heart (US female)" },
+                { name = "am_michael", label = "Michael (US male)" },
+                { name = "bf_emma", label = "Emma (UK female)" },
+                { name = "bm_lewis", label = "Lewis (UK male)" },
+            }
+            for _, v in ipairs(voice_defs) do
+                local vf = io.open(chotu_dir .. "/voices/" .. v.name .. ".bin", "r")
+                if vf then
+                    vf:close()
+                    self.chotu_voices[v.name] = { path = chotu_dir .. "/voices/" .. v.name .. ".bin",
+                                                  label = v.label }
+                end
+            end
+            local model = chotu_dir .. "/chotu_model.bin"
+            local mf = io.open(model, "r")
+            if mf then mf:close() else model = nil end
+            local pick = self.chotu_voice_name
+            if not (pick and self.chotu_voices[pick]) then
+                for name in pairs(self.chotu_voices) do pick = name; break end
+            end
+            if model and pick then
+                found_chotu = true
+                self.chotu_server = chotu_server
+                self.chotu_model = model
+                self.chotu_voice_name = pick
+                self.chotu_voice = self.chotu_voices[pick].path
+                logger.dbg("TTSEngine: Found bundled Chotu-TTS at", chotu_server,
+                    "voice:", pick)
+            else
+                logger.warn("TTSEngine: Chotu-TTS model or voices missing under", chotu_dir)
+            end
+        end
 
         -- sanoTTS-jp (Japanese, bring-your-own-weights): the binary ships
         -- with the plugin, the weights + dictionary blobs are user downloads
@@ -487,6 +536,9 @@ function TTSEngine:detectBackend()
             return
         elseif found_sanotts then
             self.backend = self.BACKENDS.SANOTTS
+            return
+        elseif found_chotu then
+            self.backend = self.BACKENDS.CHOTU
             return
         elseif found_piper then
             self.backend = self.BACKENDS.PIPER
@@ -1280,7 +1332,8 @@ function TTSEngine:synthesizeCommand(text, callback)
             )
         end
     elseif self.backend == self.BACKENDS.PIPER or self.backend == self.BACKENDS.SANOTTS
-        or self.backend == self.BACKENDS.SANOTTS_JP then
+        or self.backend == self.BACKENDS.SANOTTS_JP
+        or self.backend == self.BACKENDS.CHOTU then
         local text_file
         cmd, text_file = self._piper:buildCommand(text, audio_file)
         self._piper_text_file = text_file
@@ -1322,7 +1375,8 @@ function TTSEngine:synthesizeCommand(text, callback)
     -- Run it asynchronously so the UI stays responsive.
     -- sanoTTS is fast (~0.3s) but uses the same async queue machinery.
     if self.backend == self.BACKENDS.PIPER or self.backend == self.BACKENDS.SANOTTS
-        or self.backend == self.BACKENDS.SANOTTS_JP then
+        or self.backend == self.BACKENDS.SANOTTS_JP
+        or self.backend == self.BACKENDS.CHOTU then
         -- Wrap: run synthesis in background, write a marker file when done.
         -- Capture stderr to a log file so we can detect ONNX Runtime errors
         -- (e.g. "Protobuf parsing failed") and provide better diagnostics.
@@ -1934,6 +1988,7 @@ function TTSEngine:generateTimingEstimates(text)
     local is_neural = self.backend == self.BACKENDS.PIPER
         or self.backend == self.BACKENDS.SANOTTS
         or self.backend == self.BACKENDS.SANOTTS_JP
+        or self.backend == self.BACKENDS.CHOTU
         or self.backend == self.BACKENDS.ANDROID
     while pos <= #text do
         -- Skip whitespace
@@ -2142,7 +2197,8 @@ function TTSEngine:prefetch(text, use_espeak, idx)
     end
     -- Piper/sanoTTS: delegate to the async queue-based prefetcher
     if (self.backend == self.BACKENDS.PIPER or self.backend == self.BACKENDS.SANOTTS
-            or self.backend == self.BACKENDS.SANOTTS_JP)
+            or self.backend == self.BACKENDS.SANOTTS_JP
+            or self.backend == self.BACKENDS.CHOTU)
             and not use_espeak then
         self._piper:enqueue(text)
         return true  -- launched (or already in queue)
@@ -7340,7 +7396,8 @@ function TTSEngine:stop()
     
     -- Kill any background Piper synthesis processes immediately
     if self.backend == self.BACKENDS.PIPER or self.backend == self.BACKENDS.SANOTTS
-        or self.backend == self.BACKENDS.SANOTTS_JP then
+        or self.backend == self.BACKENDS.SANOTTS_JP
+        or self.backend == self.BACKENDS.CHOTU then
         self._piper:killOrphanProcesses()
     end
     
@@ -7511,6 +7568,24 @@ function TTSEngine:setSanottsVoice(name)
     end
 end
 
+--- Switch the active Chotu-TTS voice.  The voice vector is a separate 896-byte
+--- file the server reads at startup, so the running server is stopped and the
+--- next utterance starts one with the new --voice path.
+function TTSEngine:setChotuVoice(name)
+    local v = self.chotu_voices and self.chotu_voices[name]
+    if not v then
+        logger.warn("TTSEngine: Chotu-TTS voice not available:", name)
+        return
+    end
+    local old = self.chotu_voice_name
+    self.chotu_voice_name = name
+    self.chotu_voice = v.path
+    logger.dbg("TTSEngine: Chotu-TTS voice set to", name)
+    if old and old ~= name and self._piper then
+        self._piper:stopServers()
+    end
+end
+
 --- sanoTTS-jp readiness, re-checked from disk (menus use this so a download
 -- that lands mid-session is picked up without re-running detectBackend).
 -- @return table {server, weights, dict, complete} of booleans
@@ -7579,6 +7654,9 @@ function TTSEngine:setBackend(backend)
         -- snt_jp_server likewise builds its own command; the Japanese core
         -- is also fixed at 22050.
         self._piper_sample_rate = 22050
+    elseif backend == self.BACKENDS.CHOTU then
+        -- chotu_server builds its own command and synthesises at 24 kHz.
+        self._piper_sample_rate = 24000
     elseif backend == self.BACKENDS.ESPEAK then
         -- Restore bundled espeak-ng path if available (espeak-ng-legacy on
         -- legacy speaker Kindles), falling back to PATH.  detectBackend has

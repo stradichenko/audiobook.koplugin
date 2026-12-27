@@ -16,6 +16,7 @@ local T = require("ffi/util").template
 -- Shared utility modules (DRY: eliminates duplicated getPluginPath, ws)
 local _utils_dir = debug.getinfo(1, "S").source:match("^@(.*/)[^/]*$") or "./"
 local Utils = dofile(_utils_dir .. "utils.lua")
+local ChotuCpu = dofile(_utils_dir .. "chotucpu.lua")
 local PLUGIN_PATH = _utils_dir
 
 local function dlog(...)
@@ -80,6 +81,10 @@ local function _neural_engine_label(engine)
             and engine.backend == engine.BACKENDS.SANOTTS then
         return _("sanoTTS")
     end
+    if engine and engine.BACKENDS
+            and engine.backend == engine.BACKENDS.CHOTU then
+        return _("Chotu-TTS")
+    end
     return _("Piper")
 end
 
@@ -142,6 +147,13 @@ Parses text into sentences and reads them one-by-one, chaining automatically.
 function SyncController:start(text, opts)
     opts = opts or {}
     local keep_text = opts.keep_text and true or false
+    -- Chotu-TTS dual-core setting: bring CPU1 online for this playback
+    -- session. The queue also does this before spawning servers; this
+    -- covers a resume that reuses live server processes.
+    if self.plugin and self.plugin.getSetting
+            and self.plugin:getSetting("chotu_dual_core", false) then
+        ChotuCpu.acquire(true)
+    end
     -- XPointer of the selection a from-here start should anchor at.  Text
     -- matching alone can lose the selection when the playback bar re-lays
     -- the page out; the xpointer survives the reflow (issue #96).
@@ -346,14 +358,14 @@ function SyncController:_skipCarriedPrefix(parsed, consume)
         or (overlap >= 12 and spoken:sub(-overlap) == t:sub(1, overlap))
     )) or w_overlap >= 2
     if not uttered and overlap < 12 then
-        dlog("page-skip-carry-keep")
+        dlog("page-skip-carry-keep", "overlap", overlap, "chars", #t)
         return 0
     end
     -- Whole first sentence was already in the wrap clip: do not re-speak it.
     if (overlap >= #t and #t >= 8) or (w_overlap > 0 and w_overlap >= w_first) then
         table.remove(parsed.sentences, 1)
         _reindexSentences(parsed)
-        dlog("page-skip-carry", 1)
+        dlog("page-skip-carry", 1, "chars", #t)
         return 1
     end
     local rest = Utils.ws(t:sub(overlap + 1))
@@ -366,7 +378,7 @@ function SyncController:_skipCarriedPrefix(parsed, consume)
     end
     table.remove(parsed.sentences, 1)
     _reindexSentences(parsed)
-    dlog("page-skip-carry", 1)
+    dlog("page-skip-carry", 1, "chars", #t)
     return 1
 end
 
@@ -425,7 +437,38 @@ function SyncController:_skipAlreadySpoken(parsed)
     table.remove(parsed.sentences, 1)
     _reindexSentences(parsed)
     logger.warn("SyncController: skipped already-spoken wrap tail")
-    dlog("page-skip-spoken", 1)
+    dlog("page-skip-spoken", 1, "chars", #t)
+    return 1
+end
+
+--- A page break can split a sentence so the fragment before the break is
+--- repeated at the start of the next page ("How" / "How we see...").  The
+--- carry heuristic refuses one-word capitalized fragments because they look
+--- like headings, so the repeat would otherwise be spoken twice.  This only
+--- fires when the new page literally restarts with the spoken fragment.
+function SyncController:_trimRepeatedPageFragment(parsed)
+    if not parsed or not parsed.sentences or not parsed.sentences[1] then return 0 end
+    local spoken = self._spoken_norm and self._spoken_norm[#self._spoken_norm]
+    if not spoken or #spoken < 2 or #spoken > 40 then return 0 end
+    if _sentenceHasTerminator(spoken) then return 0 end
+    local first = parsed.sentences[1]
+    local norm = Utils.ws(first.text or "")
+    local sw = Utils.ws(spoken)
+    if norm == "" or #sw >= #norm then return 0 end
+    if norm:sub(1, #sw) ~= sw then return 0 end
+    local nxt = norm:sub(#sw + 1, #sw + 1)
+    if nxt ~= "" and not nxt:match("[%s%p]") then return 0 end
+    local rest = norm:sub(#sw + 1):gsub("^%s+", "")
+    if rest == "" then
+        table.remove(parsed.sentences, 1)
+        _reindexSentences(parsed)
+        dlog("page-trim-repeat-remove", "spoken_chars", #sw)
+        return 1
+    end
+    first.text = rest
+    _rebuildSentenceWords(self.text_parser, first)
+    _reindexSentences(parsed)
+    dlog("page-trim-repeat", #sw, "rest_chars", #rest)
     return 1
 end
 
@@ -472,9 +515,15 @@ function SyncController:_extendIncompleteLastSentence(parsed)
         last.text = last.text:gsub("\194\173$", ""):gsub("%-$", "")
         joiner = ""
     end
+    -- Remember how much of the merged sentence is actually on this page.
+    -- The highlight must match that prefix; the continuation is next-page
+    -- text and would otherwise force the look-alike word-range fallback.
+    last.wrap_base_len = #last.text
     last.text = last.text .. joiner .. cont
     last.end_type = first.end_type or last.end_type
     self._tts_carry_skip = Utils.ws(cont)
+    dlog("wrap", "last_idx", last.index, "first_idx", first.index,
+        "last_chars", #last.text, "cont_chars", #cont)
     last.words = {}
     local words = self.text_parser:parseWords(last.text)
     for _, w in ipairs(words) do
@@ -499,6 +548,9 @@ function SyncController:_extractFromXPointerOnView(xp, captured)
     local sh = Screen:getHeight()
     local sw = Screen:getWidth()
     local ok, sy = pcall(doc.getScreenPositionFromXPointer, doc, xp)
+    local cur_page
+    pcall(function() cur_page = doc:getCurrentPage() end)
+    dlog("xp-extract", "sy", tostring(sy), "page", tostring(cur_page))
     if not ok or type(sy) ~= "number" or sy < 0 or sy > sh then
         dlog("from-here-xp-offpage", tostring(sy))
         return nil
@@ -616,6 +668,7 @@ function SyncController:_beginReading(text, created_bar, keep_text)
         -- page, and the highlight then matches nothing while the
         -- auto-advance skips text (issue #96: a from-here sentence moved
         -- to the previous page).  Re-anchor it in the settled page text.
+        dlog("from-here-input", "chars", #(text or ""))
         local fresh
         if self.plugin and self.plugin.getCurrentPageText then
             pcall(function() fresh = self.plugin:getCurrentPageText() end)
@@ -670,6 +723,13 @@ view settles.
 function SyncController:_beginReadingParsed(text, created_bar, keep_text)
     -- Parse the full text into sentences and words
     self.parsed_data = self.text_parser:parse(text)
+    -- Bind the parse to the page it came from.  The highlight manager uses
+    -- this to refuse painting an old page's sentence onto a new page, where
+    -- the visible-word fallback could otherwise match a look-alike line.
+    if self.parsed_data and self.plugin and self.plugin.ui and self.plugin.ui.document then
+        local ok, pg = pcall(self.plugin.ui.document.getCurrentPage, self.plugin.ui.document)
+        if ok then self.parsed_data.page = pg end
+    end
 
     local skipped_carry = 0
     local skipped_spoken = 0
@@ -678,7 +738,13 @@ function SyncController:_beginReadingParsed(text, created_bar, keep_text)
             skipped_carry = self:_skipCarriedPrefix(self.parsed_data, true)
             skipped_spoken = self:_skipAlreadySpoken(self.parsed_data)
         end
+        self:_trimRepeatedPageFragment(self.parsed_data)
         self:_extendIncompleteLastSentence(self.parsed_data)
+        if self.parsed_data.sentences[1] then
+            local f = self.parsed_data.sentences[1]
+            dlog("parsed", "n", #self.parsed_data.sentences, "first_idx", f.index,
+                "chars", #f.text, "carry_chars", #(self._tts_carry_skip or ""))
+        end
     end
 
     if not self.parsed_data or #self.parsed_data.sentences == 0 then
@@ -1360,6 +1426,11 @@ function SyncController:beginSentencePlayback(sentence)
 
     logger.warn("SyncController: beginSentencePlayback sentence", sentence.index,
         "has_audio=", self.tts_engine.current_audio_file ~= nil)
+    -- Diagnostic: what actually starts playing, in order.
+    local play_page
+    pcall(function() play_page = self.plugin.ui.document:getCurrentPage() end)
+    dlog("play", "idx", sentence.index, "page", tostring(play_page),
+        "chars", #sentence.text)
     self:_rememberSpoken(sentence.text)
     self.state = self.STATE.PLAYING
     self.current_sentence = sentence
@@ -2775,6 +2846,10 @@ function SyncController:advanceToNextPage()
     self.state = self.STATE.LOADING
     self._chain_generation = (self._chain_generation or 0) + 1
     self.highlight_manager:clearHighlights()
+    -- Flush the cleared selection and boxes before the view changes. Without
+    -- this the queued repaint can land after GotoViewRel, drawing the old
+    -- selection over the new page as a stray highlight on a random line.
+    pcall(function() UIManager:forceRePaint() end)
 
     local ui = self.plugin.ui
     local before = ""
@@ -2786,6 +2861,10 @@ function SyncController:advanceToNextPage()
         end
     end)
 
+    local turn_page
+    pcall(function() turn_page = ui.document:getCurrentPage() end)
+    dlog("turn-start", "page", tostring(turn_page), "idx",
+        self.current_sentence and self.current_sentence.index or -1)
     ui:handleEvent(Event:new("GotoViewRel", 1))
 
     -- Never start() from peeked text: peekNextPageText can return the page
@@ -2846,7 +2925,8 @@ function SyncController:advanceToNextPage()
             end)
             return
         end
-        dlog("page-turn-ok", "attempt", attempt, "n", #(best_text or text or ""))
+        dlog("page-turn-ok", "attempt", attempt, "n", #(best_text or text or ""),
+            "carry_chars", #(self._tts_carry_skip or ""))
         self:start(best_text or text)
     end
 
@@ -3109,7 +3189,9 @@ modified, and Piper is tried again on the next playback session.
 function SyncController:_checkPiperRtfEscalation()
     if self._piper_abandoned then return end
     if not self.tts_engine or not self.tts_engine._piper then return end
-    if self.tts_engine.backend ~= self.tts_engine.BACKENDS.PIPER and self.tts_engine.backend ~= self.tts_engine.BACKENDS.SANOTTS then return end
+    if self.tts_engine.backend ~= self.tts_engine.BACKENDS.PIPER
+        and self.tts_engine.backend ~= self.tts_engine.BACKENDS.SANOTTS
+        and self.tts_engine.backend ~= self.tts_engine.BACKENDS.CHOTU then return end
     local pq = self.tts_engine._piper
     local rtf = pq:getRtf()
     if not rtf or rtf < PIPER_RTF_DEGRADE_THRESHOLD then return end
@@ -3253,6 +3335,9 @@ function SyncController:stop(opts)
                 and self.tts_engine._android_prefetch_session_disabled or false)
     end
     self.state = self.STATE.STOPPED
+    -- Give CPU1 back when the session ends; the servers may stay warm, and
+    -- the next start() brings the core online again before synthesis.
+    ChotuCpu.release()
 
     -- Cancel any pending next-sentence timer so a stale closure cannot
     -- fire after stop (or worse, after a *new* session has started).

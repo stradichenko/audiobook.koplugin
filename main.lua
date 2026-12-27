@@ -807,20 +807,7 @@ function Audiobook:addToMainMenu(menu_items)
             },
             -- ── Voice settings (document required) ──
             {
-                text_func = function()
-                    if not self._init_ok then return _("Voice settings") end
-                    if not self.tts_engine then return _("Voice settings (N/A)") end
-                    if self.tts_engine.backend == self.tts_engine.BACKENDS.PIPER then
-                        local model_label = self:getSetting("piper_model_label", "default")
-                        return T(_("Voice settings (Piper - %1)"), model_label)
-                    end
-                    local voice_label = self:getSetting("tts_voice_label", "English (GB)")
-                    local variant_label = self:getSetting("tts_variant_label", "")
-                    if variant_label ~= "" and variant_label ~= "Default (male)" then
-                        voice_label = voice_label .. " - " .. variant_label
-                    end
-                    return T(_("Voice settings (%1)"), voice_label)
-                end,
+                text = _("Voice settings"),
                 enabled_func = function() return (self.ui and self.ui.document and self._init_ok and self.tts_engine ~= nil) or false end,
                 sub_item_table_func = function()
                     return MenuBuilder.buildVoiceSettingsMenu(self)

@@ -67,6 +67,7 @@ function MenuBuilder.buildVoiceSettingsMenu(plugin)
                 espeak = _("espeak-ng"),
                 piper = _("Piper (neural)"),
                 sanotts = _("sanoTTS (neural)"),
+                chotu = _("Chotu-TTS (neural)"),
                 pico = _("Pico TTS"),
                 flite = _("Flite"),
                 festival = _("Festival"),
@@ -79,6 +80,34 @@ function MenuBuilder.buildVoiceSettingsMenu(plugin)
             return MenuBuilder.buildEngineSelectMenu(plugin)
         end,
     })
+
+    -- Chotu-TTS: the stock kernel leaves CPU1 offline. With it online the
+    -- server runs its predictor and vocoder as a pipeline: 0.192 RTF against
+    -- 0.254 on one core on a Libra Colour. Battery cost, so it defaults off.
+    if plugin.tts_engine and plugin.tts_engine.backend == plugin.tts_engine.BACKENDS.CHOTU
+        and ChotuCpu.canToggle() then
+        table.insert(menu, {
+            text = _("Use both CPU cores (faster, more battery)"),
+            checked_func = function()
+                return plugin:getSetting("chotu_dual_core", false) == true
+            end,
+            callback = function()
+                local on = plugin:getSetting("chotu_dual_core", false) == true
+                plugin:setSetting("chotu_dual_core", not on)
+                if on then ChotuCpu.release() end
+                local pq = plugin.tts_engine and plugin.tts_engine._piper
+                if pq and pq.stopServers then pq:stopServers() end
+            end,
+            help_text = _(
+                "Keeps CPU1 online while Chotu-TTS synthesises, so the "
+                .. "predictor and the vocoder run on different cores. "
+                .. "Measured 0.19 RTF against 0.25 on one core on a Libra "
+                .. "Colour. Sampling showed about 30 mA more while it works, "
+                .. "but it finishes a quarter sooner, so the energy per "
+                .. "sentence is roughly unchanged. Off by default. Applies "
+                .. "from the next server start."),
+        })
+    end
 
     -- Platform-native helper settings (only visible when that backend is active).
     if plugin.tts_engine and plugin.tts_engine.backend == plugin.tts_engine.BACKENDS.NATIVE then
@@ -1157,32 +1186,6 @@ function MenuBuilder.buildChotuVoiceMenu(plugin)
     end
     if #menu == 0 then
         table.insert(menu, { text = _("No Chotu-TTS voices found"), enabled = false })
-    end
-    -- The stock kernel leaves CPU1 offline. With it online the server runs
-    -- its predictor and vocoder as a pipeline: 0.192 RTF against 0.254 on
-    -- one core on a Libra Colour. Battery cost, so it defaults off.
-    if ChotuCpu.canToggle() then
-        table.insert(menu, {
-            text = _("Use both CPU cores (faster, more battery)"),
-            checked_func = function()
-                return plugin:getSetting("chotu_dual_core", false) == true
-            end,
-            callback = function()
-                local on = plugin:getSetting("chotu_dual_core", false) == true
-                plugin:setSetting("chotu_dual_core", not on)
-                if on then ChotuCpu.release() end
-                local pq = plugin.tts_engine and plugin.tts_engine._piper
-                if pq and pq.stopServers then pq:stopServers() end
-            end,
-            help_text = _(
-                "Keeps CPU1 online while Chotu-TTS synthesises, so the "
-                .. "predictor and the vocoder run on different cores. "
-                .. "Measured 0.19 RTF against 0.25 on one core on a Libra "
-                .. "Colour. Sampling showed about 30 mA more while it works, "
-                .. "but it finishes a quarter sooner, so the energy per "
-                .. "sentence is roughly unchanged. Off by default. Applies "
-                .. "from the next server start."),
-        })
     end
     return menu
 end

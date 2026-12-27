@@ -584,7 +584,15 @@ function HighlightManager:_highlightSentenceRolling(sentence, parsed_data, doc, 
     -- Normalize sentence text for matching: collapse whitespace, normalize
     -- common Unicode punctuation that getTextFromPositions() may return
     -- differently, and undo apostrophe-run escaping in SMIL text.
-    local sent_text = Utils.normalizeForMatching(sentence.text)
+    -- A page-wrap sentence carries next-page text after wrap_base_len; only
+    -- the prefix is visible here, and matching the whole text would fall
+    -- back to a look-alike word range on the wrong line.
+    local match_text = sentence.text
+    if sentence.wrap_base_len and sentence.wrap_base_len > 0
+            and sentence.wrap_base_len < #sentence.text then
+        match_text = sentence.text:sub(1, sentence.wrap_base_len)
+    end
+    local sent_text = Utils.normalizeForMatching(match_text)
     if sent_text == "" then return end
 
     -- ── Cached line map ──────────────────────────────────────────
@@ -593,6 +601,14 @@ function HighlightManager:_highlightSentenceRolling(sentence, parsed_data, doc, 
     -- the cached text/geometry; otherwise highlights can be drawn at stale
     -- x,y coordinates after the view changes.
     local cur_page = self.ui.document:getCurrentPage() or 0
+    -- Refuse to search a page other than the one this sentence was parsed
+    -- from.  After a turn the visible-word fallback can otherwise match a
+    -- look-alike line that starts with the same words.
+    if parsed_data and parsed_data.page and cur_page ~= 0
+            and parsed_data.page ~= cur_page then
+        dlog("hl-page-mismatch", "parsed", parsed_data.page, "cur", cur_page)
+        return
+    end
     -- Crop the mini-player strip so words hidden under it are not treated
     -- as on-screen (that clipped the visible last word and delayed page follow).
     local bar_h = self.plugin and self.plugin.media_sync
@@ -1208,6 +1224,14 @@ function HighlightManager:highlightWord(word, parsed_data)
     local ctx = self._word_ctx
     if not ctx or not ctx.sent_text then return end
     if not self:_boxesMatchCurrentView() then return end
+    -- The word context is tied to the page it was measured on; never paint
+    -- its offsets on a different page.
+    local cur_page
+    pcall(function() cur_page = self.ui.document:getCurrentPage() end)
+    if ctx.page and cur_page and ctx.page ~= cur_page then
+        dlog("hl-word-page-mismatch", "ctx", ctx.page, "cur", cur_page)
+        return
+    end
     local nw = Utils.normalizeForMatching(word.text)
     if nw == "" then return end
     -- words arrive in order; scan forward, wrap once for repeats
