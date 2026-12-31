@@ -46,7 +46,12 @@ jobs:
           path: .cache/piper
           key: piper-armv7l-${{ hashFiles('package-for-kobo.sh') }}
 
-      - name: Build bundle (espeak-ng + Piper)
+      - name: Build bundle (espeak-ng + Piper + neural engines)
+        # A cold runner rebuilds every cross toolchain, which took 1h20m at
+        # v0.6.28. Three hours leaves room for that plus a first-time build of
+        # the Chotu runtime, and fails visibly instead of running to GitHub's
+        # 6 hour job limit.
+        timeout-minutes: 180
         run: bash package-for-kobo.sh --with-piper --piper-voice en_US-danny-low --with-chotu
 
       - name: Set up JDK 17 for the dex build

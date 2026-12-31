@@ -47,9 +47,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         --with-chotu)
             WITH_CHOTU=true
+            shift
             ;;
         --no-chotu)
             WITH_CHOTU=false
+            shift
             ;;
         --no-sanotts-jp)
             WITH_SANOTTS_JP=false
@@ -360,13 +362,16 @@ if [ "$WITH_CHOTU" = true ]; then
         python3 -m venv "$CHOTU_VENV"
         "$CHOTU_VENV/bin/pip" install -q --disable-pip-version-check onnx numpy
     fi
-    echo "Exporting the model blob..."
-    "$CHOTU_VENV/bin/python" kokoro/tools/export_chotu_blobs.py \
+    echo "[$(date +%T)] Exporting the model blob..."
+    timeout 900 "$CHOTU_VENV/bin/python" kokoro/tools/export_chotu_blobs.py \
         --onnx "$CHOTU_CACHE/chotu_tts_v0_3_fp32.onnx" \
         --config "$CHOTU_CACHE/config.json" \
         --out "$CHOTU_CACHE/blobs" --verify
-    echo "Cross-compiling chotu_server (static musl, armv7hf)..."
-    CHOTU_OUT=$(nix-build "$SCRIPT_DIR/dev/chotu-probe/cross-build-chotu-tts.nix" --no-out-link)
+    echo "[$(date +%T)] Cross-compiling chotu_server (static musl, armv7hf)..."
+    # Bounded: an unbounded build here is what took the v0.7.0 release run to
+    # GitHub's 6 hour limit with no output to show for it.
+    CHOTU_OUT=$(timeout 2700 nix-build "$SCRIPT_DIR/dev/chotu-probe/cross-build-chotu-tts.nix" --no-out-link)
+    echo "[$(date +%T)] chotu_server built: $CHOTU_OUT"
     if [ -f "$CHOTU_OUT/bin/chotu_tts" ]; then
         mkdir -p "$CHOTU_DEST/voices"
         cp "$CHOTU_CACHE/blobs/chotu_model.bin" "$CHOTU_DEST/chotu_model.bin"
