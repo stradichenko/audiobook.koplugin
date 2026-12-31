@@ -90,8 +90,9 @@ jobs:
       - name: Verify bundle
         run: |
           PLUGIN_DIR="kobo-tts-bundle/audiobook.koplugin"
-          # 35 minus transcoder.lua (removed in v0.5.0: dead code)
-          EXPECTED_LUA_COUNT=34
+          # 36 minus transcoder.lua (removed in v0.5.0: dead code).
+          # chotucpu.lua joined with the Chotu engine in v0.7.
+          EXPECTED_LUA_COUNT=35
 
           echo "=== Lua files ==="
           ls -la "$PLUGIN_DIR"/*.lua
@@ -177,6 +178,17 @@ jobs:
             echo "ERROR: sanoTTS-jp dir must contain exactly snt_jp_server and nothing else (found $JP_COUNT files)"
             exit 1
           fi
+          echo ""
+          echo "=== Chotu-TTS engine ==="
+          ls -la kobo-tts-bundle/audiobook.koplugin/chotu/
+          CHOTU_VOICES=$(find kobo-tts-bundle/audiobook.koplugin/chotu/voices -name '*.bin' 2>/dev/null | wc -l)
+          if [ ! -x kobo-tts-bundle/audiobook.koplugin/chotu/chotu_server ] \
+             || [ ! -f kobo-tts-bundle/audiobook.koplugin/chotu/chotu_model.bin ] \
+             || [ "$CHOTU_VOICES" -lt 1 ]; then
+            echo "ERROR: Chotu engine incomplete (server, model or voices missing; voices=$CHOTU_VOICES)"
+            exit 1
+          fi
+          echo "Chotu engine: OK ($CHOTU_VOICES voices)"
           echo ""
           echo "=== Total size ==="
           du -sh kobo-tts-bundle/audiobook.koplugin/
