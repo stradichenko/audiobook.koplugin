@@ -47,7 +47,7 @@ jobs:
           key: piper-armv7l-${{ hashFiles('package-for-kobo.sh') }}
 
       - name: Build bundle (espeak-ng + Piper)
-        run: bash package-for-kobo.sh --with-piper --piper-voice en_US-danny-low
+        run: bash package-for-kobo.sh --with-piper --piper-voice en_US-danny-low --with-chotu
 
       - name: Set up JDK 17 for the dex build
         uses: actions/setup-java@v4

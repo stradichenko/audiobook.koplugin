@@ -351,8 +351,17 @@ if [ "$WITH_CHOTU" = true ]; then
         curl -sL --max-time 300 -o "$CHOTU_CACHE/chotu_tts_v0_3_fp32.onnx" "$CHOTU_ONNX_URL"
         curl -sL --max-time 60 -o "$CHOTU_CACHE/config.json" "$CHOTU_CFG_URL"
     fi
+    # The exporter needs onnx and numpy only.  A dedicated venv keeps it off
+    # the Kokoro port venv (which drags in torch, ~2 GB) so the release
+    # workflow can build this without a full port setup.
+    CHOTU_VENV="$CHOTU_CACHE/venv"
+    if [ ! -x "$CHOTU_VENV/bin/python" ]; then
+        echo "Creating the Chotu export venv (onnx, numpy)..."
+        python3 -m venv "$CHOTU_VENV"
+        "$CHOTU_VENV/bin/pip" install -q --disable-pip-version-check onnx numpy
+    fi
     echo "Exporting the model blob..."
-    kokoro/tools/py.sh kokoro/tools/export_chotu_blobs.py \
+    "$CHOTU_VENV/bin/python" kokoro/tools/export_chotu_blobs.py \
         --onnx "$CHOTU_CACHE/chotu_tts_v0_3_fp32.onnx" \
         --config "$CHOTU_CACHE/config.json" \
         --out "$CHOTU_CACHE/blobs" --verify
