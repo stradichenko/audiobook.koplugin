@@ -2662,6 +2662,9 @@ function MediaSync:_followSentenceAcrossPages(sentence, pos)
         return
     end
     if self.plugin._readaloud_browsing_away then return end
+    -- Never turn the page under an open selection (issue #143): audio keeps
+    -- playing, the highlight keeps following on this page.
+    if self.plugin._selectionActive and self.plugin:_selectionActive() then return end
     -- Do not honor `_suppress_media_sync_auto_page_follow` here: that flag
     -- blocks the fragment-crawl GotoViewRel(1) after "play from here", not
     -- this mid-sentence turn which is driven by audio progress vs layout.

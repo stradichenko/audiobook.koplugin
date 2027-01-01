@@ -4582,6 +4582,75 @@ function Audiobook:_reportPageToStatistics(pageno)
     pcall(function() stats:onPageUpdate(pageno) end)
 end
 
+--- True while the reader has a text selection open (long-press, drag, the
+--- highlight menu, the dictionary popup).  Read-along must not turn the page
+--- under the finger (issue #143).
+function Audiobook:_selectionActive()
+    local hl = self.ui and self.ui.highlight
+    return (hl and hl.hold_pos) and true or false
+end
+
+--- Hold the page still while a selection is open, and settle the follow
+--- state once it closes.  Hooked once per document from onReaderReady; the
+--- old wrappers are replaced rather than stacked on a reopen.
+function Audiobook:_installSelectionHold()
+    local hl = self.ui and self.ui.highlight
+    if not (hl and hl.clear) then return end
+    if self._sel_clear_original == nil then
+        self._sel_clear_original = hl.clear
+    end
+    local plugin = self
+    hl.clear = function(this, ...)
+        local had_hold = this.hold_pos
+        local ret = plugin._sel_clear_original(this, ...)
+        -- A stale delayed clear (dictionary popup closing after a new
+        -- selection started) returns early and leaves hold_pos set: the new
+        -- selection owns the page now.
+        if this.hold_pos == nil then
+            if had_hold and plugin._sel_hold then
+                pcall(function() plugin:_selectionEnded() end)
+            elseif plugin._sel_hold then
+                -- No hold remembered to begin with; just release the page.
+                plugin._sel_hold = false
+            end
+        end
+        return ret
+    end
+end
+
+--- The selection closed.  If the narration already ran past the bottom of
+--- this page, stay here and offer the return cue instead of jumping; a page
+--- that follows the narration again may carry on (issue #143).
+function Audiobook:_selectionEnded()
+    if not self._sel_hold then return end
+    self._sel_hold = false
+    local ms = self.media_sync
+    if not (ms and ms.overlay_mode) then return end
+    if ms.state ~= ms.STATE.PLAYING and ms.state ~= ms.STATE.PAUSED then return end
+    if self._readaloud_browsing_away then return end
+    local idx = ms._current_sentence_idx
+    local sent = idx and ms.timing_data and ms.timing_data[idx]
+    local past_page_end = false
+    if sent and sent.start_time and sent.end_time and ms._sentencePageBreakFraction then
+        local ok_brk, brk = pcall(function() return ms:_sentencePageBreakFraction(sent) end)
+        local dur = (sent.end_time or 0) - (sent.start_time or 0)
+        local ok_pos, pos = pcall(function()
+            return ms.media_engine and ms.media_engine:getPosition() or 0
+        end)
+        if ok_brk and type(brk) == "number" and dur > 0.4 and ok_pos then
+            past_page_end = ((pos - sent.start_time) / dur) >= brk
+        end
+    end
+    if not past_page_end and self:_currentAudioSentenceVisible() then
+        ms._hl_fail_count = 0
+        return
+    end
+    self._readaloud_browsing_away = true
+    ms._highlighted_sentence_idx = nil
+    pcall(function() ms:clearSentenceHighlight() end)
+    self:_showReturnToReadAloudButton()
+end
+
 --- True while a read-along or pre-recorded-audiobook session is running.
 function Audiobook:_narrationActive()
     local sc = self.sync_controller
@@ -4725,6 +4794,15 @@ function Audiobook:_handlePageTurnFollow()
     if not self._init_ok then return end
     if not self.media_sync then return end
     if not self.media_sync.overlay_mode then return end
+    -- A page update under an open selection is the selection's own doing
+    -- (dragging into a corner scrolls the page): do not decide follow state
+    -- from it (issue #143).  Open one now, in case the selection began before
+    -- this check could see it.
+    if self:_selectionActive() then
+        self._sel_hold = true
+        return
+    end
+    if self._sel_hold then return end
     if self.media_sync.state ~= self.media_sync.STATE.PLAYING
        and self.media_sync.state ~= self.media_sync.STATE.PAUSED then
         self._readaloud_browsing_away = false
@@ -5310,6 +5388,10 @@ function Audiobook:onReaderReady()
     -- Hiding the bar is a per-reading-session choice: the next book opens
     -- with its bar as usual.
     if self.media_sync then self.media_sync._bar_hidden = false end
+    -- Watch the selection so read-along can hold the page while one is open
+    -- (issue #143).
+    self._sel_hold = false
+    self:_installSelectionHold()
     if not self._init_ok or not self.media_sync then return end
     if not self:getSetting("keep_media_overlay_bar", false) then return end
     if not (self.ui and self.ui.rolling and self.ui.document) then return end
