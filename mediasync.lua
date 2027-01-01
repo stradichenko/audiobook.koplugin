@@ -797,10 +797,16 @@ function MediaSync:start(audio_path, timing_data, chapters, cover_path, playlist
         return false
     end
 
-    -- If probing failed (e.g., no ffprobe for m4b), use the timing data
-    -- end_time which was set from the known metadata duration.
+    -- If probing failed (e.g., no ffprobe for m4b), fall back to the timing
+    -- data.  For an overlay book timing_data[1] is the first SENTENCE, so its
+    -- end_time is seconds, not the file's length: the last entry ends at the
+    -- end of the file, and a seek before the first play is clamped to the
+    -- duration (issue #144).
     if not self.media_engine.current_duration or self.media_engine.current_duration == 0 then
-        local known_dur = timing_data[1] and timing_data[1].end_time
+        local known_dur = timing_data[#timing_data] and timing_data[#timing_data].end_time
+        if not (known_dur and known_dur > 0) then
+            known_dur = timing_data[1] and timing_data[1].end_time
+        end
         if known_dur and known_dur > 0 then
             self.media_engine.current_duration = known_dur
         end
