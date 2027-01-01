@@ -785,6 +785,26 @@ function Audiobook:addToMainMenu(menu_items)
                         help_text = _("When enabled, play/pause/next/prev buttons on a Bluetooth headset or speaker will control playback. The connected device will also show playback status.\n\nOn Kindle, stem clicks are read from Lab126 LIPC (playermgr / audiomgrd) because this firmware has no AVRCP evdev node."),
                     },
                     {
+                        text_func = function()
+                            if self:_headsetButtonsSkip() then
+                                return _("Headset next/previous: Skip")
+                            end
+                            return _("Headset next/previous: Chapter")
+                        end,
+                        enabled_func = function()
+                            return self:getSetting("bt_media_control", true)
+                        end,
+                        checked_func = function()
+                            return self:_headsetButtonsSkip()
+                        end,
+                        callback = function()
+                            self:setSetting("headset_next_prev",
+                                self:_headsetButtonsSkip() and "chapter" or "skip")
+                        end,
+                        help_text = _("What the next and previous buttons on a Bluetooth headset do during playback. Chapter (default) jumps to the start of the next or previous chapter, as before. Skip moves by the same amount as the ⏪ and ⏩ buttons, which is friendlier when a headset sends them by accident (AirPods: double press is next, triple press is previous)."),
+                    },
+
+                    {
                         text = _("Reconnect BT on track change"),
                         enabled_func = function()
                             return Device.isKindle and Device:isKindle()
@@ -4483,10 +4503,19 @@ function Audiobook:onMediaStop()
     return true
 end
 
+--- True when headset next/previous should act like the skip buttons.
+function Audiobook:_headsetButtonsSkip()
+    return self:getSetting("headset_next_prev", "chapter") == "skip"
+end
+
 function Audiobook:onMediaNext()
     if not self._init_ok then return true end
     if self.media_sync and self.media_sync.state ~= "stopped" then
-        self.media_sync:nextChapter()
+        if self:_headsetButtonsSkip() then
+            self.media_sync:skipForward()
+        else
+            self.media_sync:nextChapter()
+        end
         return true
     end
     if self.sync_controller and (self.sync_controller:isPlaying() or self.sync_controller:isPaused()) then
@@ -4498,7 +4527,11 @@ end
 function Audiobook:onMediaPrev()
     if not self._init_ok then return true end
     if self.media_sync and self.media_sync.state ~= "stopped" then
-        self.media_sync:prevChapter()
+        if self:_headsetButtonsSkip() then
+            self.media_sync:skipBack()
+        else
+            self.media_sync:prevChapter()
+        end
         return true
     end
     if self.sync_controller and (self.sync_controller:isPlaying() or self.sync_controller:isPaused()) then

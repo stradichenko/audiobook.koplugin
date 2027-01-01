@@ -1844,14 +1844,64 @@ function MediaSync:skipForward(seconds)
     self.media_engine:seek(seconds, "relative")
 end
 
+--- Content-document key grouping the per-part chapter rows of one chapter.
+local function overlayChapterKey(ch)
+    if not ch then return nil end
+    return ch.text_doc or ch.title
+end
+
 --- Skip within the SMIL chapter timeline (may cross ~4 min audio parts).
+-- The rest of the skip carries into the neighbouring chapter, like an
+-- audiobook player: 30 s back at 0:04 of a chapter lands 26 s before its
+-- start (issue #145).
 function MediaSync:_skipOverlayBy(delta_s)
     local pos = self.media_engine and self.media_engine:getPosition() or 0
     local ch_pos, ch_dur = self:_overlayChapterProgress(pos)
     if not ch_dur or ch_dur <= 0 then return false end
-    local target = math.max(0, math.min(ch_dur, (ch_pos or 0) + delta_s))
-    self:seekToOverlayProgress(target / ch_dur)
+    local target = (ch_pos or 0) + delta_s
+    if target >= 0 and target <= ch_dur then
+        self:seekToOverlayProgress(target / ch_dur)
+        return true
+    end
+    local cur = self:_resolveOverlayChapter()
+    local cur_key = overlayChapterKey(cur)
+    local unique = self:_uniqueOverlayChapters()
+    local cur_u
+    for i, u in ipairs(unique) do
+        if overlayChapterKey(u.ch) == cur_key then cur_u = i; break end
+    end
+    if not cur_u then return false end
+    if target < 0 and cur_u > 1 then
+        local prev = unique[cur_u - 1]
+        return self:_seekIntoOverlayChapter(overlayChapterKey(prev.ch),
+            math.max(0, (prev.duration or 0) + target))
+    elseif target > ch_dur and cur_u < #unique then
+        local nxt = unique[cur_u + 1]
+        return self:_seekIntoOverlayChapter(overlayChapterKey(nxt.ch),
+            target - ch_dur)
+    end
+    -- Start or end of the book: clamp inside the current chapter.
+    self:seekToOverlayProgress(math.max(0, math.min(ch_dur, target)) / ch_dur)
     return true
+end
+
+--- Seek `offset` seconds into the chapter with this content-document key.
+function MediaSync:_seekIntoOverlayChapter(key, offset)
+    local segments, total = self:_overlayChapterSegments(key)
+    if not segments or #segments == 0 then return false end
+    offset = math.max(0, math.min(offset, total))
+    local acc = 0
+    for i, s in ipairs(segments) do
+        if i == #segments or offset <= acc + s.dur then
+            local t = s.start_time + (offset - acc)
+            t = math.max(s.start_time, math.min(t, s.end_time or t))
+            logger.warn("MediaSync: skip into chapter", key, "at", t)
+            self:_seekToOverlayFileTime(s.audio_path, t)
+            return true
+        end
+        acc = acc + s.dur
+    end
+    return false
 end
 
 function MediaSync:prevSentence()
@@ -1908,11 +1958,6 @@ function MediaSync:_currentOverlayChapterIndex()
     local chapters = self.plugin and self.plugin._smil_overlay_chapters
     if not ch then return nil, chapters end
     return idx, chapters
-end
-
-local function overlayChapterKey(ch)
-    if not ch then return nil end
-    return ch.text_doc or ch.title
 end
 
 --- Audio segments that belong to one Storyteller content chapter.
