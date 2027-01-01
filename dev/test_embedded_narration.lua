@@ -52,13 +52,18 @@ local function setUpvalue(fn, name, value)
     end
     return false
 end
+local scheduled = {}
 local ui_stub = {
     show = function(_, o) shown[#shown + 1] = o end,
-    scheduleIn = function() end,
+    scheduleIn = function(_, _delay, fn) scheduled[#scheduled + 1] = fn end,
     nextTick = function() end,
     close = function() end,
 }
-for _, fn in ipairs({ Audiobook.onAudiobookToggleEmbedded, Audiobook._startSmilPlayback }) do
+for _, fn in ipairs({
+        Audiobook.onAudiobookToggleEmbedded,
+        Audiobook.onAudiobookToggleBar,
+        Audiobook._startSmilPlayback,
+    }) do
     setUpvalue(fn, "UIManager", ui_stub)
     setUpvalue(fn, "InfoMessage", { new = function(_, o) return o end })
 end
@@ -207,6 +212,27 @@ p:_startSmilPlayback("/books/a.epub", nil, false)
 ok(rec.started == nil, "no narration does not start playback")
 ok(#shown == 1 and tostring(shown[1].text):find("No narration located", 1, true) ~= nil,
     "no narration explains the page has none")
+
+-- ── Bar toggle gesture and the relayout refocus ──────────────────────
+local function makeTogglePlugin(overlays)
+    local p = setmetatable({
+        _init_ok = true,
+        ui = { document = {}, rolling = {} },
+        media_sync = { toggleBar = function() calls.toggled = true end },
+    }, { __index = Audiobook })
+    function p:_hasMediaOverlays() return overlays end
+    function p:_scheduleRefocusAfterChromeRelayout() calls.refocus_scheduled = true end
+    return p
+end
+
+calls = {}
+makeTogglePlugin(true):onAudiobookToggleBar()
+ok(calls.toggled == true and calls.refocus_scheduled == true,
+    "bar toggle toggles and schedules the refocus")
+
+calls = {}
+makeTogglePlugin(false):onAudiobookToggleBar()
+ok(calls.toggled == nil, "bar toggle ignores books without narration")
 
 print(string.format("%d passed, %d failed", checks - fails, fails))
 os.exit(fails == 0 and 0 or 1)

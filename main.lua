@@ -514,6 +514,12 @@ end
 function Audiobook:onDispatcherRegisterActions()
     local ok, Dispatcher = pcall(require, "dispatcher")
     if not ok then return end
+    Dispatcher:registerAction("audiobook_toggle_bar", {
+        category = "none",
+        event = "AudiobookToggleBar",
+        title = _("Toggle audiobook bar"),
+        reader = true,
+    })
     Dispatcher:registerAction("audiobook_toggle_embedded", {
         category = "none",
         event = "AudiobookToggleEmbedded",
@@ -4352,6 +4358,18 @@ function Audiobook:peekNextPageText()
 end
 
 -- Event handlers
+--- Gesture action: hide or show the read-along mini bar without stopping
+--- playback.  The bar stays hidden across chapter changes until the action
+--- runs again; the hidden state itself is session-only.
+function Audiobook:onAudiobookToggleBar()
+    if not self._init_ok or not self.media_sync then self:_showInitError(); return true end
+    if not (self.ui and self.ui.document) then return true end
+    if not self:_hasMediaOverlays() then return true end
+    self:_scheduleRefocusAfterChromeRelayout()
+    self.media_sync:toggleBar()
+    return true
+end
+
 --- Gesture action for embedded narration only: play/pause the EPUB's own
 --- audio without ever falling back to text-to-speech.  Starting from a
 --- stopped session begins at the visible page, so a reader who scrolled
@@ -5271,6 +5289,9 @@ function Audiobook:onReaderReady()
     -- A document is open again: a later close must restore margins live
     -- (issue #139's guard).
     self._closing_document = false
+    -- Hiding the bar is a per-reading-session choice: the next book opens
+    -- with its bar as usual.
+    if self.media_sync then self.media_sync._bar_hidden = false end
     if not self._init_ok or not self.media_sync then return end
     if not self:getSetting("keep_media_overlay_bar", false) then return end
     if not (self.ui and self.ui.rolling and self.ui.document) then return end

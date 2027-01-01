@@ -1045,6 +1045,41 @@ function MediaSync:pinOverlayChrome()
     self:_refreshPlaybackTimeUi()
 end
 
+--- Hide or show the read-along mini bar without touching playback.
+--- The hidden state is session-only: a new document opens with its bar.
+function MediaSync:toggleBar()
+    if not self.overlay_mode then return false end
+    if self._bar_hidden then
+        self._bar_hidden = false
+        self:_restoreOverlayChrome()
+        self:_publishPlayState(self:isPlaying())
+        return true
+    end
+    if self.playback_bar then
+        -- Same teardown as switching "Keep the audiobook bar" off, without
+        -- touching the setting or stopping the audio.
+        pcall(function() self.playback_bar:hide() end)
+        self.playback_bar = nil
+        self:_releaseMiniBarSpace()
+        self._bar_hidden = true
+        return true
+    end
+    self:_restoreOverlayChrome()
+    self:_publishPlayState(self:isPlaying())
+    return true
+end
+
+--- Re-arm the overlay chrome: pin the bar when the session is already
+--- armed, or prepare it first when it is not.  Shared by toggleBar.
+function MediaSync:_restoreOverlayChrome()
+    local plugin = self.plugin
+    if plugin and plugin._restoreAlignedOverlaySession then
+        plugin:_restoreAlignedOverlaySession()
+    else
+        self:pinOverlayChrome()
+    end
+end
+
 --- Push current / total time (and scrubber) to the mini bar without playing.
 --- Overlay mode shows SMIL chapter time, not the raw audio-file clock.
 function MediaSync:_refreshPlaybackTimeUi()
@@ -1249,6 +1284,8 @@ via onDocSettingsLoad (before the first CRE typeset). Off Android a live
 reflow is safe, so the first locked session gets it immediately.
 --]]
 function MediaSync:_reserveMiniBarSpace()
+    -- Hidden by the toggle: keep the full page for the book.
+    if self._bar_hidden then return end
     -- Full-screen (non-overlay) player intentionally covers the book.
     if not self.overlay_mode then return end
     if not (self.plugin and self.plugin.ui and self.plugin.ui.rolling) then return end
@@ -2954,6 +2991,8 @@ end
 -- ---------------------------------------------------------------------------
 
 function MediaSync:showPlaybackBar()
+    -- Hidden by the toggle: stay hidden across starts and track changes.
+    if self._bar_hidden then return end
     if self.playback_bar and self.playback_bar:isVisible() then
         -- Track transitions soft-stop and reuse the same player UI — refresh
         -- the chapter label so we don't keep the first playlist entry forever.
