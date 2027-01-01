@@ -1093,6 +1093,7 @@ function Audiobook:addToMainMenu(menu_items)
                             local now = self:getSetting("keep_media_overlay_bar", false)
                             local ms = self.media_sync
                             if not ms then return end
+                            self:_scheduleRefocusAfterChromeRelayout()
                             if now then
                                 if self:_hasMediaOverlays() then
                                     pcall(function() ms:pinOverlayChrome() end)
@@ -1122,6 +1123,7 @@ function Audiobook:addToMainMenu(menu_items)
                             local now = self:getSetting("lock_koreader_page_margins", false)
                             local ms = self.media_sync
                             if not ms then return end
+                            self:_scheduleRefocusAfterChromeRelayout()
                             if now then
                                 if self:_hasMediaOverlays() then
                                     pcall(function() ms:pinOverlayChrome() end)
@@ -4653,6 +4655,34 @@ function Audiobook:_hideReturnToReadAloudButton()
         end)
         self._return_to_readaloud_widget = nil
     end
+end
+
+--- Keep the highlight on the narration across a chrome margin reflow.
+-- Releasing or reserving the mini bar strip re-typesets the page; onPageUpdate
+-- then treats the shifted page as a manual turn, sets browsing-away and clears
+-- the highlight.  Call this BEFORE the margin change: it suppresses the
+-- page-turn handler for the reflow window and, when the reader was following
+-- the narration, puts the view back on the current sentence after the layout
+-- settles.
+function Audiobook:_scheduleRefocusAfterChromeRelayout()
+    local ms = self.media_sync
+    if not (self._init_ok and ms and ms.overlay_mode) then return end
+    if ms.state ~= ms.STATE.PLAYING and ms.state ~= ms.STATE.PAUSED then return end
+    if self._readaloud_browsing_away then return end
+    if Time then
+        -- The reflow fires onPageUpdate; treat that page event as ours, not
+        -- as the reader turning away from the narration.
+        self._page_turn_follow_deadline = Time.now() + Time.s(1.2)
+    end
+    UIManager:scheduleIn(0.5, function()
+        if self.media_sync ~= ms or not (self.ui and self.ui.document) then return end
+        if ms.state ~= ms.STATE.PLAYING and ms.state ~= ms.STATE.PAUSED then return end
+        self._readaloud_browsing_away = false
+        self:_hideReturnToReadAloudButton()
+        local ok_vis, visible = pcall(self._currentAudioSentenceVisible, self)
+        if ok_vis and visible then return end
+        pcall(function() ms:refocusToCurrentSentence() end)
+    end)
 end
 
 function Audiobook:_handlePageTurnFollow()
