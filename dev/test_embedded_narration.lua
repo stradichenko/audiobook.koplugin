@@ -62,11 +62,16 @@ local ui_stub = {
 for _, fn in ipairs({
         Audiobook.onAudiobookToggleEmbedded,
         Audiobook.onAudiobookToggleBar,
+        Audiobook.on_media_speed_recovered,
         Audiobook._startSmilPlayback,
     }) do
     setUpvalue(fn, "UIManager", ui_stub)
     setUpvalue(fn, "InfoMessage", { new = function(_, o) return o end })
 end
+setUpvalue(Audiobook.on_media_speed_recovered, "T", function(text, ...)
+    local args = { ... }
+    return (text:gsub("%%(%d+)", function(n) return tostring(args[tonumber(n)] or "") end))
+end)
 
 local fails, checks = 0, 0
 local function ok(c, label)
@@ -233,6 +238,19 @@ ok(calls.toggled == true and calls.refocus_scheduled == true,
 calls = {}
 makeTogglePlugin(false):onAudiobookToggleBar()
 ok(calls.toggled == nil, "bar toggle ignores books without narration")
+
+-- The Android recovery report (issue #141) updates the bar and says the rate.
+shown = {}
+local bar_speed
+local rp = setmetatable({
+    media_sync = { playback_bar = {
+        updateSpeed = function(_, s) bar_speed = s end,
+    } },
+}, { __index = Audiobook })
+rp:on_media_speed_recovered(2.0, 1.5)
+ok(bar_speed == 1.5, "recovery report shows the rate in use")
+ok(#shown == 1 and tostring(shown[1].text):find("Playing at 1.50", 1, true) ~= nil,
+    "recovery report explains the change")
 
 print(string.format("%d passed, %d failed", checks - fails, fails))
 os.exit(fails == 0 and 0 or 1)

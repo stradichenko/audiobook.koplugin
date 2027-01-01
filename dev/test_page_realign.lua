@@ -17,6 +17,16 @@ end)
 package.preload["audiobook_gettext"] = function()
     return function(s) return s end
 end
+local shown = {}
+package.preload["ui/uimanager"] = function()
+    return {
+        show = function(_, w) shown[#shown + 1] = w end,
+        scheduleIn = function() end,
+        unschedule = function() end,
+        getTime = function() return 0 end,
+        nextTick = function() end,
+    }
+end
 
 local MediaSync = dofile("mediasync.lua")
 
@@ -115,6 +125,29 @@ ms:pause()
 ms:resume()
 ok(#seeks == 1 and seeks[1].secs == 20 and seeks[1].mode == "absolute",
     "same page keeps auto-rewind")
+
+-- A speed the output refuses (issue #141): the bar shows the rate that is
+-- playing and a message explains the change.
+local function makeSpeedSync(applied)
+    local bar_speed
+    local mspeed = setmetatable({
+        STATE = MediaSync.STATE,
+        media_engine = { setSpeed = function(_, _s) return applied end },
+        playback_bar = { updateSpeed = function(_, s) bar_speed = s end },
+    }, { __index = MediaSync })
+    return mspeed, function() return bar_speed end
+end
+
+shown = {}
+local mspeed, bar_speed = makeSpeedSync(1.5)
+mspeed:setSpeed(2.0)
+ok(bar_speed() == 1.5, "bar shows the rate that is playing")
+ok(#shown == 1, "a refused speed shows a message")
+
+shown = {}
+mspeed, bar_speed = makeSpeedSync(1.5)
+mspeed:setSpeed(1.5)
+ok(bar_speed() == 1.5 and #shown == 0, "an applied speed is silent")
 
 print(string.format("%d passed, %d failed", checks - fails, fails))
 os.exit(fails == 0 and 0 or 1)

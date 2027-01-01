@@ -4358,6 +4358,22 @@ function Audiobook:peekNextPageText()
 end
 
 -- Event handlers
+--- The Android output refused a playback rate and the player restarted at one
+--- it can take (issue #141).  Say so and show the rate that is playing.
+function Audiobook:on_media_speed_recovered(requested, actual)
+    UIManager:show(InfoMessage:new{
+        text = T(_("This audio output cannot play at %1x. Playing at %2x."),
+            string.format("%.2f", requested),
+            string.format("%.2f", actual)),
+        timeout = 5,
+    })
+    local ms = self.media_sync
+    if ms and ms.playback_bar then
+        pcall(function() ms.playback_bar:updateSpeed(actual) end)
+    end
+    logger.warn("Audiobook: Android speed recovered", requested, "->", actual)
+end
+
 --- Gesture action: hide or show the read-along mini bar without stopping
 --- playback.  The bar stays hidden across chapter changes until the action
 --- runs again; the hidden state itself is session-only.

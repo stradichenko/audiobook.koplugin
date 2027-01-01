@@ -1609,13 +1609,23 @@ function MediaEngine:_playAndroid(gen)
     pcall(function() player:stop() end)
 
     -- Store rate on the player before play(); JNI applies it after prepare().
+    local requested_speed = self._playback_speed or 1.0
     pcall(function()
-        player:setSpeed(self._playback_speed or 1.0)
+        player:setSpeed(requested_speed)
     end)
 
     local offset = self._seek_offset or 0
     local seek_ms = math.floor(offset * 1000)
     local ok = player:play(self.current_path, seek_ms)
+    -- play() leaves the real rate in the player when the output refused the
+    -- requested one (an old device without PlaybackParams, for example).
+    if ok and player._speed and math.abs(player._speed - requested_speed) >= 0.001 then
+        self._playback_speed = player._speed
+        if self.plugin and self.plugin.on_media_speed_recovered then
+            pcall(self.plugin.on_media_speed_recovered, self.plugin,
+                requested_speed, player._speed)
+        end
+    end
     if not ok then
         logger.err("MediaEngine: Android play failed for", self.current_path)
         if self._on_fail then self._on_fail("android playback failed") end
@@ -1646,6 +1656,46 @@ function MediaEngine:_playAndroid(gen)
     return true
 end
 
+--- Android: the output refused the rate, so MediaPlayer is in its error
+--- state.  Restart the same file at the same position with a rate the output
+--- can take.  The excess above 1x is halved each retry, which lands within
+--- one step of the ceiling in one or two restarts.  The requested speed stays
+--- in the playback setting: it may work on another output later.
+function MediaEngine:_androidRecoverDeadPlayer(gen)
+    local player = self._android_player
+    if not player or self.play_generation ~= gen then return end
+    local requested = self._playback_speed or 1.0
+    local excess = requested - 1.0
+    if excess <= 0 then
+        -- The output refused even the base rate: nothing left to lower.
+        logger.err("MediaEngine: Android player died at", requested, "x")
+        self.is_playing = false
+        if self._on_fail then
+            local cb = self._on_fail
+            self._on_fail = nil
+            cb("android playback failed to start")
+        end
+        return
+    end
+    local retry_speed = 1.0 + excess / 2
+    -- Land exactly on 1x rather than halving forever towards it.
+    if retry_speed < 1.02 then retry_speed = 1.0 end
+    -- Store only for this play: the requested rate stays the user's setting.
+    local pos_s = (player:lastKnownPositionMs() or 0) / 1000
+    logger.warn("MediaEngine: Android output refused", requested,
+        "x; retrying at", retry_speed, "x from", pos_s)
+    pcall(function() player:stop() end)
+    self._playback_speed = retry_speed
+    self._seek_offset = pos_s
+    if self.plugin and self.plugin.on_media_speed_recovered then
+        pcall(self.plugin.on_media_speed_recovered, self.plugin,
+            requested, retry_speed)
+    end
+    local complete = self._on_complete
+    local fail = self._on_fail
+    self:play(complete, fail)
+end
+
 function MediaEngine:_startAndroidCompletionWatcher(gen)
     local player = self._android_player
     if not player then return end
@@ -1659,6 +1709,13 @@ function MediaEngine:_startAndroidCompletionWatcher(gen)
         if not self.is_playing then return end
         if self.is_paused then
             UIManager:scheduleIn(0.25, poll)
+            return
+        end
+        -- The audio sink refused the requested rate and MediaPlayer went to
+        -- its error state (issue #141): restart lower instead of pretending
+        -- to play over silence.
+        if player._dead then
+            self:_androidRecoverDeadPlayer(gen)
             return
         end
         poll_count = poll_count + 1
@@ -3999,13 +4056,26 @@ function MediaEngine:setSpeed(speed)
     if self.backend == self.BACKENDS.ANDROID then
         -- MediaPlayer applies the rate live via PlaybackParams (also stored
         -- for the next play(), which re-applies it after prepare()).
+        -- The output can refuse the rate; then the player keeps running at
+        -- the old one and the session must follow that rate, not the request.
+        local actual = speed
         if self._android_player then
-            pcall(function() self._android_player:setSpeed(speed) end)
+            local ok, applied = pcall(function()
+                return self._android_player:setSpeed(speed)
+            end)
+            if ok and type(applied) == "number" then
+                actual = applied
+            end
         end
-        return
+        if math.abs(actual - speed) >= 0.001 then
+            self._playback_speed = actual
+            logger.warn("MediaEngine: Android kept speed", actual,
+                "(requested", speed, ")")
+        end
+        return actual
     end
 
-    if not self.is_playing then return end
+    if not self.is_playing then return self._playback_speed end
 
     if self.backend == self.BACKENDS.MPV then
         if self:_hasLuaSocket() and self._socket_path then
@@ -4033,7 +4103,7 @@ function MediaEngine:setSpeed(speed)
         -- spawn already carries the new speed).  Raw-WAV Kindle playback has
         -- no filter stage, so there is nothing to restart for.
         if math.abs(speed - old_speed) >= 0.01 and self._speed_via_atempo ~= false then
-            if self.is_paused then return end
+            if self.is_paused then return self._playback_speed end
             local pos = (self:getPosition() or 0) - (self.position_latency_s or 0)
             logger.warn("MediaEngine: restarting pipeline for speed change",
                 old_speed, "->", speed, "at pos", pos)
@@ -4041,6 +4111,7 @@ function MediaEngine:setSpeed(speed)
         end
     end
     -- aplay / wav-play / Kindle LIPC do not support speed control
+    return self._playback_speed
 end
 
 function MediaEngine:getSpeed()

@@ -68,6 +68,7 @@ function AndroidPlayer:new(o)
     o._volume = 1.0
     o._speed = 1.0
     o._eos_reached_at = nil
+    o._dead = false
     return o
 end
 
@@ -202,6 +203,7 @@ function AndroidPlayer:_releasePlayer()
     self._audio_started = false
     self._mp_baseline_ms = nil
     self._mp_stuck_reads = 0
+    self._dead = false
     android.jni:context(android.app.activity.vm, function(jni)
         local env = jni.env
         pcall(function()
@@ -224,6 +226,7 @@ function AndroidPlayer:play(path, seek_ms)
     if not self._initialized then return false end
     seek_ms = math.floor(tonumber(seek_ms) or 0)
     self:_releasePlayer()
+    self._dead = false
 
     local android = self._android
     local ok = false
@@ -269,8 +272,13 @@ function AndroidPlayer:play(path, seek_ms)
         end
 
         -- Apply speed after prepare() (required by MediaPlayer) so the first
-        -- samples already play at the requested rate.
-        self:_applySpeedEnv(env, mp)
+        -- samples already play at the requested rate.  When it cannot be
+        -- applied the decode runs at 1x, so the wall clock must not scale by
+        -- the requested rate.
+        if not self:_applySpeedEnv(env, mp)
+                and math.abs((self._speed or 1.0) - 1.0) >= 0.01 then
+            self._speed = 1.0
+        end
 
         if seek_ms > 50 then
             local sargs = ffi.new("jvalue[1]")
@@ -389,10 +397,14 @@ function AndroidPlayer:_applySpeedEnv(env, mp)
 end
 
 --- Playback rate 0.5..3.0.  Live on a running MediaPlayer; stored otherwise.
+--- Returns the rate that is actually in use: the output can refuse a rate
+--- (issue #141, buffer too small for the playback speed), and the caller must
+--- follow the real one instead of the requested one.
 function AndroidPlayer:setSpeed(speed)
     speed = tonumber(speed) or 1.0
     if speed < 0.5 then speed = 0.5 end
     if speed > 3.0 then speed = 3.0 end
+    local prev_speed = self._speed or 1.0
     -- Re-anchor the wall clock at the current *media* position so highlights
     -- keep tracking after a mid-play rate change (wall time is not media time).
     local pos
@@ -406,17 +418,24 @@ function AndroidPlayer:setSpeed(speed)
             self._pause_wall_start = UIManager:getTime()
         end
     end
-    if not self._mp_ref or not self._android then return end
+    if not self._mp_ref or not self._android then return self._speed end
     local android = self._android
     local was_active = self._playing and not self._paused
+    local applied = true
     android.jni:context(android.app.activity.vm, function(jni)
-        self:_applySpeedEnv(jni.env, self._mp_ref)
+        applied = self:_applySpeedEnv(jni.env, self._mp_ref)
         -- Some OEM MediaPlayer implementations pause on setPlaybackParams.
-        if was_active and self._method.start then
+        if applied and was_active and self._method.start then
             jni.env[0].CallVoidMethod(jni.env, self._mp_ref, self._method.start)
             checkException(jni.env)
         end
     end)
+    if not applied then
+        -- The player keeps running at the old rate; keep the wall clock on
+        -- that rate too, or the underline drifts ahead of the audio.
+        self._speed = prev_speed
+    end
+    return self._speed
 end
 
 function AndroidPlayer:_queryMpPositionMs()
@@ -430,6 +449,28 @@ function AndroidPlayer:_queryMpPositionMs()
     end)
     if pos == nil then return nil end
     return math.max(0, math.floor(pos))
+end
+
+--- MediaPlayer.isPlaying() over JNI.  nil when unavailable, false when the
+--- player is in the error state (the call throws) or not started, true when
+--- it is running.  Used only during the startup grace: a player whose audio
+--- sink never opened (issue #141) sits in the error state and would otherwise
+--- look like a slow start.
+function AndroidPlayer:_queryMpIsPlaying()
+    if not self._mp_ref or not self._method.isPlaying then return nil end
+    local android = self._android
+    if not android then return nil end
+    return android.jni:context(android.app.activity.vm, function(jni)
+        local env = jni.env
+        local r = env[0].CallBooleanMethod(env, self._mp_ref, self._method.isPlaying)
+        if checkException(env) then return false end
+        return r ~= 0
+    end)
+end
+
+--- Position to restart from when the player died at startup.
+function AndroidPlayer:lastKnownPositionMs()
+    return math.max(0, math.floor(tonumber(self._start_seek_ms) or 0))
 end
 
 function AndroidPlayer:_reanchorWallToMs(pos_ms)
@@ -446,6 +487,7 @@ end
 --- never thrash from flaky MediaPlayer.getCurrentPosition() readings.
 function AndroidPlayer:_tryLockWallClock(mp)
     if self._audio_started then return true end
+    if self._dead then return false end
 
     local seek = self._start_seek_ms or 0
     local now = UIManager:getTime()
@@ -473,6 +515,15 @@ function AndroidPlayer:_tryLockWallClock(mp)
     -- Boox often reports a stuck seek position over JNI: unlock after a short
     -- grace so highlights still start, slightly late rather than never.
     if wait_ms >= 350 then
+        -- A player whose audio sink never opened (the requested rate does not
+        -- fit the output buffer, issue #141) sits in the error state: the
+        -- position never moves and isPlaying() is false or throws.  Never
+        -- lock the wall clock over silence; the engine restarts it lower.
+        if self:_queryMpIsPlaying() == false then
+            self._dead = true
+            logger.err("AndroidPlayer: MediaPlayer died before audio started")
+            return false
+        end
         self._audio_started = true
         self._ever_confirmed_playing = true
         self:_reanchorWallToMs(seek)
@@ -534,6 +585,9 @@ end
 
 function AndroidPlayer:resume()
     if not self._mp_ref then return false end
+    -- A player that died at startup rejects seekTo/start (Error -38).  Let
+    -- the engine restart it at a rate the output accepts.
+    if self._dead then return false end
     local resume_ms = self._last_mp_pos_ms or self:_wallPositionMs() or 0
     resume_ms = math.max(0, math.floor(tonumber(resume_ms) or 0))
 
@@ -627,6 +681,7 @@ end
 
 function AndroidPlayer:isPlaying()
     if not self._mp_ref then return false end
+    if self._dead then return false end
     if self._paused then return false end
     -- Trust our own state: MediaPlayer.isPlaying() is flaky across JNI and
     -- would false-complete the sync loop while audio still plays.

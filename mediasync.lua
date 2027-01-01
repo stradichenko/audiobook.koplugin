@@ -20,6 +20,19 @@ local _utils_dir = debug.getinfo(1, "S").source:match("^@(.*/)[^/]*$") or "./"
 local PLUGIN_PATH = _utils_dir
 local Utils = dofile(_utils_dir .. "utils.lua")
 
+--- Template for the user-facing messages below; KOReader's ffi/util provides
+--- it at runtime, and the dev tests run without it.
+local function T(text, ...)
+    local ok, util = pcall(require, "ffi/util")
+    if ok and util and util.template then
+        return util.template(text, ...)
+    end
+    local args = { ... }
+    return (text:gsub("%%(%d+)", function(n)
+        return tostring(args[tonumber(n)] or "")
+    end))
+end
+
 --- Append to plugin debug.log (included in bug reports). Never throws.
 local function dlog(...)
     local DL = package.loaded["audiobook_debuglog"]
@@ -1645,11 +1658,24 @@ function MediaSync:isPaused()
 end
 
 function MediaSync:setSpeed(speed)
+    local actual = speed
     if self.media_engine then
-        pcall(function() self.media_engine:setSpeed(speed) end)
+        local ok, applied = pcall(function()
+            return self.media_engine:setSpeed(speed)
+        end)
+        if ok and type(applied) == "number" then actual = applied end
+    end
+    if math.abs(actual - (tonumber(speed) or 1.0)) >= 0.001 then
+        -- The output refused the rate; say so and show the one in use.
+        UIManager:show(InfoMessage:new{
+            text = T(_("This audio output cannot play at %1x. Playing at %2x."),
+                string.format("%.2f", tonumber(speed) or 1.0),
+                string.format("%.2f", actual)),
+            timeout = 4,
+        })
     end
     if self.playback_bar then
-        pcall(function() self.playback_bar:updateSpeed(speed) end)
+        pcall(function() self.playback_bar:updateSpeed(actual) end)
     end
 end
 
