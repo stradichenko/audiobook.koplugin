@@ -762,7 +762,10 @@ function HighlightManager:_highlightSentenceRolling(sentence, parsed_data, doc, 
             if prefix_n >= math.min(3, #sent_words) then
                 i, j = 1, prefix_n
             else
-                local suffix_n = Utils.sentenceSuffixOnPage(sent_words, built_text)
+                -- A tail can only be at the top of the page; a short
+                -- coincidence elsewhere ("the bar." ending the previous
+                -- sentence) is not this sentence's tail (issue #142).
+                local suffix_n = Utils.sentenceSuffixAtPageStart(sent_words, built_text)
                 if suffix_n >= 2 or (#sent_words <= 3 and suffix_n > 0) then
                     i, j = #sent_words - suffix_n + 1, #sent_words
                 end

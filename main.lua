@@ -4664,7 +4664,9 @@ function Audiobook:_currentAudioSentenceVisible()
     if #words == 0 then return false end
     local prefix_n = Utils.sentencePrefixOnPage(words, page_text)
     if prefix_n >= math.min(3, #words) then return true end
-    local suffix_n = Utils.sentenceSuffixOnPage(words, page_text)
+    -- A short tail can only be at the top of the page (see issue #142): a
+    -- coincidence at the end of the previous sentence is not this one.
+    local suffix_n = Utils.sentenceSuffixAtPageStart(words, page_text)
     return suffix_n >= math.min(2, #words)
 end
 

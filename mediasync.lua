@@ -2503,9 +2503,10 @@ function MediaSync:_ensureSentenceHighlighted(sentence, sent_idx)
     end
 end
 
--- Page text used to decide a mid-sentence turn. Crops the mini-player and
--- a partial last line so words the reader cannot see do not inflate the
--- break fraction (that turned the page late).
+-- Page text used to decide a mid-sentence turn.  Taken from the page's own
+-- start and end xpointers when crengine offers them: a positional selection
+-- down to the last line snaps its end to the FIRST word of the next page, so
+-- every break came out one word late.
 function MediaSync:_visiblePageText()
     local ui = self.plugin and self.plugin.ui
     local doc = ui and ui.document
@@ -2515,6 +2516,16 @@ function MediaSync:_visiblePageText()
             if ok then return txt end
         end
         return nil
+    end
+    if doc.getPageXPointer and doc.getPageCount and doc.getVisiblePageCount then
+        local ok_pg, text = pcall(function()
+            local page = doc:getCurrentPage()
+            local next_page = page + (doc:getVisiblePageCount() or 1)
+            if next_page > doc:getPageCount() then return nil end
+            return doc:getTextFromXPointers(
+                doc:getPageXPointer(page), doc:getPageXPointer(next_page), false)
+        end)
+        if ok_pg and text and text ~= "" then return text end
     end
     local w, h = Screen:getWidth(), Screen:getHeight()
     local crop = Screen:scaleBySize(18)
@@ -2597,7 +2608,9 @@ function MediaSync:_sentencePageBreakFraction(sentence)
     if page == "" then return nil end
 
     local words = Utils.splitWords(sent)
-    if #words < 4 then return false end
+    -- Short sentences are followed too: "We'd rather coast." can start with
+    -- one word at the end of a page (issue #142).
+    if #words < 1 then return false end
 
     local prefix = Utils.sentencePrefixOnPage(words, page)
     if page:find(sent, 1, true) then
@@ -2625,7 +2638,18 @@ function MediaSync:_sentencePageBreakFraction(sentence)
     end
     -- Turn at the first word that has left the page (end of the prefix).
     local visible = table.concat(words, " ", 1, prefix)
-    if prefix < 3 and #visible < 20 then return false end
+    if prefix < 3 and #visible < 20 then
+        -- A one- or two-word prefix can be a coincidence anywhere on the
+        -- page, so only accept it when those words are the LAST words of the
+        -- page: the sentence then really does continue on the next one.
+        local k = Utils.sentenceAtPageEnd(Utils.splitWords(page), words, math.min(prefix, 2))
+        if k == 0 then
+            dlog("page-break-skip", "short-prefix", "prefix", prefix)
+            return false
+        end
+        visible = table.concat(words, " ", 1, k)
+        dlog("page-break-tail", "k", k, "prefix", prefix)
+    end
     local brk = #visible / #sent
     dlog("page-break-use", "prefix", prefix, "n", #words, "brk", string.format("%.3f", brk))
     return brk
@@ -2657,6 +2681,12 @@ function MediaSync:_followSentenceAcrossPages(sentence, pos)
     if not (ui and ui.rolling and ui.document) then return end
     local page = ui.document:getCurrentPage()
     local sent_idx = self._current_sentence_idx
+    -- One mid-sentence turn per sentence and page.  After a turn the new page
+    -- is checked again; without this a stray prefix match there turned once
+    -- more and the view jumped back when the next sentence started.
+    if self._pf_turned_idx == sent_idx and self._pf_turned_page == page then
+        return
+    end
     if self._pf_sent_idx ~= sent_idx or self._pf_page ~= page or self._pf_break == nil then
         self._pf_sent_idx = sent_idx
         self._pf_page = page
@@ -2673,6 +2703,8 @@ function MediaSync:_followSentenceAcrossPages(sentence, pos)
 
     self._pf_break = nil
     self._pf_page = nil
+    self._pf_turned_idx = sent_idx
+    self._pf_turned_page = page
     self._pf_cooldown_until = now + time.s(0.45)
     -- Same sentence, new page: force the sync loop to retry the highlight
     -- (otherwise _highlighted_sentence_idx still matches and the tail is skipped).
@@ -2695,7 +2727,11 @@ function MediaSync:_followSentenceAcrossPages(sentence, pos)
             ms:_clearPageFollowAuto()
             return
         end
-        if ms.highlight_manager then
+        -- Narration already moved to another sentence: repainting this one
+        -- would flash the old underline back after the new one appeared.
+        local moved_on = ms:_visualGroupOf(ms._current_sentence_idx)
+            ~= ms:_visualGroupOf(sent_idx_at_turn)
+        if ms.highlight_manager and not moved_on then
             local ok_hl = false
             pcall(function()
                 ok_hl = ms.highlight_manager:highlightSentence(sent_obj, {sentences = {sent_obj}})

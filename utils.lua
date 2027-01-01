@@ -425,6 +425,42 @@ function Utils.sentenceSuffixOnPage(words, page)
     return 0
 end
 
+--- Longest suffix of `words` that starts the page text.
+--- A real tail of a sentence that began on the previous page can only be at
+--- the top of the page, so a short coincidence elsewhere ("the bar." at the
+--- end of the previous sentence) is not a tail.  One leftover word is
+--- tolerated so a hyphenated carry-over does not lose the match.
+function Utils.sentenceSuffixAtPageStart(words, page)
+    local n = Utils.sentenceSuffixOnPage(words, page)
+    if n == 0 or n >= 4 then return n end
+    for k = n, 1, -1 do
+        local phrase = table.concat(words, " ", #words - k + 1, #words)
+        local pos = page:find(phrase, 1, true)
+        if pos and page:sub(1, pos - 1):match("^%s*%S*%s*$") then
+            return k
+        end
+    end
+    return 0
+end
+
+--- True when the last k words of `page_words` are the first k of `words`:
+--- the sentence starts at the very end of the page and continues on the next
+--- one.  `k` is tried downward from `max_k`; 0 when no such tail matches.
+function Utils.sentenceAtPageEnd(page_words, words, max_k)
+    local np = page_words and #page_words or 0
+    if np == 0 or not words then return 0 end
+    local k = math.min(max_k or 2, np, #words)
+    while k > 0 do
+        local ok = true
+        for i = 1, k do
+            if page_words[np - k + i] ~= words[i] then ok = false; break end
+        end
+        if ok then return k end
+        k = k - 1
+    end
+    return 0
+end
+
 --- First and last sentence-word indices of the longest contiguous run of
 --- `words` that appears in `page`. nil when nothing matches.
 --- Prefers the longest *span* (not the match that ends furthest): a later
