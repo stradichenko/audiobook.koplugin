@@ -803,7 +803,6 @@ function Audiobook:addToMainMenu(menu_items)
                         end,
                         help_text = _("What the next and previous buttons on a Bluetooth headset do during playback. Chapter (default) jumps to the start of the next or previous chapter, as before. Skip moves by the same amount as the ⏪ and ⏩ buttons, which is friendlier when a headset sends them by accident (AirPods: double press is next, triple press is previous)."),
                     },
-
                     {
                         text = _("Reconnect BT on track change"),
                         enabled_func = function()
@@ -2702,14 +2701,23 @@ function Audiobook:_startSmilPlayback(doc_path, start_entry, allow_resume, opts)
             -- Skip entirely when we only armed the overlay (no audio yet).
             if not opts.prepare_only
                 and start_position and start_position > 0 and self.media_sync.seekToTime then
-                UIManager:scheduleIn(0.8, function()
+                -- Read the offset BEFORE getPosition(): on Android the position
+                -- call writes the current position into _seek_offset, so the
+                -- "already there" test below compared the start with itself
+                -- and the seek fired on every start (issue #146).
+                UIManager.scheduleIn(0.8, function()
                     pcall(function()
                         if not self.media_sync or not self.media_sync.media_engine then return end
                         local eng = self.media_sync.media_engine
                         if not eng.is_playing or eng.is_paused then return end
-                        local pos = eng:getPosition() or 0
                         local started_at = eng._seek_offset or 0
-                        if math.abs(pos - start_position) < 1.0
+                        local pos = eng:getPosition() or 0
+                        -- Playback has run for the whole delay, so the window
+                        -- is the delay times the speed (1.48 s of audio at
+                        -- 1.85x), never a flat second.
+                        local speed = eng._playback_speed or 1.0
+                        local window = 0.8 * speed + 1.0
+                        if pos >= start_position - 0.5 and pos <= start_position + window
                             or math.abs(started_at - start_position) < 0.25 then
                             logger.warn("Audiobook: skip post-start seek (already near",
                                 start_position, "pos=", pos, "seek_offset=", started_at, ")")
