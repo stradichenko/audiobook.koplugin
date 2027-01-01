@@ -1034,12 +1034,14 @@ end
 function MediaSync:pinOverlayChrome()
     self.overlay_mode = true
     self:showPlaybackBar()
-    self:_publishPlayState(false)
-    -- Without the sidecar lock, still reserve the strip for this session so
-    -- the pinned bar never covers book text.
-    if self:_shouldKeepOverlayBar() then
-        self:_reserveMiniBarSpace()
-    end
+    -- Publish the state that is actually running: re-pinning during playback
+    -- used to mark the session paused, which flipped the bar icon and the
+    -- Android media session and made the headset play/pause key a no-op.
+    self:_publishPlayState(self:isPlaying())
+    -- The bar is being shown, so it needs its strip.  This is not tied to
+    -- the "Keep the audiobook bar" setting: the toggle can pin the bar with
+    -- that setting off, and a bar over the text is never right.
+    self:_reserveMiniBarSpace()
     self:_refreshPlaybackTimeUi()
 end
 
